@@ -3,24 +3,53 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#081426">
+  <meta name="theme-color" content="#061218">
   <meta name="description" content="MarBet - inteligência desportiva baseada em dados">
   <title>MarBet</title>
   <link rel="icon" href="/favicon.png" type="image/png">
   <link rel="apple-touch-icon" href="/favicon.png">
   <link rel="manifest" href="/manifest.webmanifest">
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/studio.css?v=2">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
   <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js" defer></script>
+  <script src="/splash.js?v=3" defer></script>
   <script src="/app-config.js" defer></script>
-  <script src="/app.js?v=8" defer></script>
+  <script src="/app.js?v=17" defer></script>
 </head>
 <body>
+  <div class="entry-splash" id="entrySplash" hidden aria-hidden="true">
+    <div class="splash-pitch" aria-hidden="true"><span></span></div>
+    <div class="splash-content">
+      <img class="splash-logo" src="/logo.png" alt="Logótipo MarBet">
+      <p class="splash-kicker">INTELIGÊNCIA DESPORTIVA</p>
+      <h1>MARBET</h1>
+      <p class="splash-primary">A preparar a tua experiência...</p>
+      <p class="splash-secondary">Inteligência desportiva em tempo real.</p>
+      <div class="splash-progress-row">
+        <div class="splash-progress-track" id="splashProgressTrack" role="progressbar" aria-label="Progresso de carregamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+          <span id="splashProgressBar"></span>
+        </div>
+        <span class="splash-progress-value" id="splashProgressValue">0%</span>
+      </div>
+      <span class="splash-accent-line" aria-hidden="true"></span>
+      <button class="splash-account" id="splashAccountButton" type="button">Aceder à conta</button>
+    </div>
+  </div>
+
   <div class="app-shell">
-    <aside class="sidebar" aria-label="Navegação principal">
+    <header class="app-header">
       <a class="brand" href="#inicio" aria-label="MarBet início">
-        <img class="brand-logo" src="/logo.png" alt="Marbet">
+        <img class="brand-logo" src="/logo.png" alt="">
+        <span class="brand-wordmark">MARBET</span>
+        <span class="brand-edition">MATCH INTELLIGENCE</span>
       </a>
-      <nav class="side-nav" id="desktopNav"></nav>
+      <nav class="main-nav" id="desktopNav" aria-label="Navegação principal"></nav>
+      <div class="header-tools">
+        <button class="icon-button" id="refreshButton" type="button" aria-label="Atualizar dados" title="Atualizar dados">
+          <i data-lucide="refresh-cw"></i>
+        </button>
       <button class="profile-mini" id="profileMini" type="button">
         <span class="avatar">M</span>
         <span>
@@ -29,7 +58,8 @@
         </span>
         <i data-lucide="chevron-right"></i>
       </button>
-    </aside>
+      </div>
+    </header>
 
     <main class="main-content">
       <header class="topbar">
@@ -37,16 +67,12 @@
           <p class="eyebrow" id="todayLabel">Hoje</p>
           <h1 id="pageTitle">Início</h1>
         </div>
-        <div class="topbar-actions">
-          <button class="icon-button" id="refreshButton" type="button" aria-label="Atualizar dados" title="Atualizar dados">
-            <i data-lucide="refresh-cw"></i>
-          </button>
-        </div>
       </header>
 
       <div class="api-state" id="apiState" role="status">
         <i data-lucide="radio-tower"></i>
-        <span>A carregar jogos e resultados...</span>
+        <span class="visually-hidden">A carregar jogos e resultados...</span>
+        <span class="loading-ball" aria-hidden="true">⚽</span>
       </div>
 
       <div id="viewRoot" class="view-root" aria-live="polite"></div>
@@ -62,7 +88,7 @@
           <p class="eyebrow">Acesso seguro</p>
           <h2 id="authTitle">Entrar</h2>
         </div>
-        <button class="icon-button" value="cancel" type="submit" aria-label="Fechar">
+        <button class="icon-button" id="authCloseButton" type="button" aria-label="Fechar">
           <i data-lucide="x"></i>
         </button>
       </div>

@@ -24,6 +24,7 @@ const state = {
   user: null,
   selectedFixtureId: null,
   dataError: null,
+  dataLoaded: false,
 };
 
 const root = document.getElementById("viewRoot");
@@ -255,6 +256,11 @@ async function apiRequest(path, options = {}) {
 
 function setApiState(status, text) {
   apiState.className = `api-state ${status}`;
+  if (status === "loading" && text === "A carregar jogos e resultados...") {
+    apiState.classList.add("is-fetching");
+    apiState.innerHTML = '<span class="visually-hidden">A carregar jogos e resultados...</span><span class="loading-ball" aria-hidden="true">⚽</span>';
+    return;
+  }
   apiState.innerHTML = `<i data-lucide="${status === "online" ? "wifi" : status === "offline" ? "wifi-off" : "radio-tower"}"></i><span>${escapeHtml(text)}</span>`;
   refreshIcons();
 }
@@ -268,7 +274,7 @@ function refreshIcons() {
 
 function buildNavigation() {
   const html = NAV_ITEMS.map(item => `
-    <button class="nav-item ${state.route === item.id ? "active" : ""}" type="button" data-route="${item.id}">
+    <button class="nav-item ${state.route === item.id ? "active" : ""}" type="button" data-route="${item.id}" aria-label="${item.label}" title="${item.label}">
       <i data-lucide="${item.icon}"></i><span>${item.label}</span>
     </button>
   `).join("");
@@ -365,7 +371,12 @@ function analysisDetails(prediction, home, away) {
   }
   (Array.isArray(r.factors_for) ? r.factors_for : []).forEach(text => lines.push(`<li>${escapeHtml(publicText(text))}</li>`));
   if (r.analysed_at) lines.push(`<li>Análise feita em ${escapeHtml(formatDate(r.analysed_at))} com a análise Profissionais${Array.isArray(r.data_sources) && r.data_sources.length ? `; dados de ${escapeHtml(r.data_sources.join(", "))}` : ""}.</li>`);
-  lines.push("<li>Odds: não disponíveis nas fontes de dados gratuitas, por isso não é avaliado valor de aposta, apenas probabilidade.</li>");
+  const odds = r.odds || {};
+  if (odds.assessed) {
+    lines.push(`<li>Melhor odd observada: ${Number(odds.price).toFixed(2)} (${escapeHtml(odds.bookmaker_key)}); probabilidade justa ${pct(odds.fair_probability)}, edge ${pct(odds.edge)}, EV ${pct(odds.expected_value)}. Capturada em ${escapeHtml(formatDate(odds.captured_at))}.</li>`);
+  } else {
+    lines.push("<li>Sem odds atuais e completas correspondidas a este jogo; não é apresentada oportunidade de aposta.</li>");
+  }
   if (!lines.length) return "<p>Ainda não há dados suficientes para apresentar uma explicação.</p>";
   return `<ul class="analysis-list">${lines.join("")}</ul><p class="analysis-title">Principais riscos</p><ul class="analysis-list">${riskNotes(prediction).map(note => `<li>${escapeHtml(publicText(note))}</li>`).join("")}</ul>`;
 }
@@ -377,22 +388,25 @@ function predictionCard(prediction, highlight = false) {
   const away = teamName(fixture.away_team_id);
   const competition = competitionName(fixture.competition_id);
   const probability = formatProbability(prediction.probability);
-  const percentage = `${Math.round(Number(prediction.probability || 0) * 100)}%`;
+  const percentageValue = Math.min(100, Math.max(0, Math.round(Number(prediction.probability || 0) * 100)));
+  const percentage = `${percentageValue}%`;
   const date = formatDate(fixture.kickoff_at);
+  const odds = prediction.rationale?.odds;
+  const oddsLabel = odds?.assessed ? `Odd ${Number(odds.price).toFixed(2)} · ${escapeHtml(odds.bookmaker_key)}` : "Odds indisponíveis";
 
   return `
     <article class="prediction-card ${highlight ? "highlight" : ""}">
       <div class="card-top"><span class="competition">${escapeHtml(competition)}</span><span class="risk">${confidenceLabel(prediction.confidence, prediction.rationale?.confidence_level)}</span></div>
       <div class="teams"><span class="team-name">${teamBadge(fixture.home_team_id)}${escapeHtml(home)}</span><span class="vs">VS</span><span class="team-name">${teamBadge(fixture.away_team_id)}${escapeHtml(away)}</span></div>
       <div class="market-row">
-        <div>
+        <div class="prediction-data">
           <small>Probabilidade estimada</small>
           <small>${escapeHtml(marketLabel(prediction.market))} · ${escapeHtml(selectionLabel(prediction.selection))}</small>
-          <span>${escapeHtml(date)}</span>
+          <small>${oddsLabel}</small>
+          <span class="prediction-date">${escapeHtml(date)}</span>
         </div>
-        <strong>${probability}</strong>
+        <div class="probability-ring" style="--probability: ${percentage}" role="img" aria-label="Probabilidade estimada: ${escapeHtml(probability)}"><span>${probability}</span></div>
       </div>
-      <div class="probability-bar"><span style="width:${percentage}"></span></div>
       <details class="analysis-details"><summary>Ver análise completa</summary>${analysisDetails(prediction, home, away)}</details>
       <button class="text-button analysis-button" type="button" data-analysis="${escapeHtml(fixture.id)}">Todas as estimativas deste jogo</button>
     </article>
@@ -431,7 +445,7 @@ function marketTable(fixtureId) {
     const published = item.rationale?.published_pick ? ` <small class="published-tag">palpite publicado</small>` : "";
     return `<div class="row"><span>${escapeHtml(marketLabel(item.market))} · ${escapeHtml(selectionLabel(item.selection))}${published}</span><strong>${formatProbability(item.probability)}</strong></div>`;
   }).join("");
-  return `<article class="panel market-table"><h3>Estimativas Profissionais para este jogo</h3>${rows}<p class="prediction-disclaimer">Só um mercado por jogo é publicado como palpite, o que tiver maior vantagem sobre a média histórica.</p></article>`;
+  return `<article class="panel market-table"><h3>Estimativas Profissionais para este jogo</h3>${rows}<p class="prediction-disclaimer">Só se publica uma oportunidade por jogo quando existem odds atuais correspondidas e os critérios de edge e EV são cumpridos.</p></article>`;
 }
 
 function renderInicio() {
@@ -449,34 +463,43 @@ function renderInicio() {
     .filter(item => new Date(item.kickoff_at).getTime() > now)
     .filter(item => !todayIds.has(String(item.id)))
     .sort((a, b) => new Date(a.kickoff_at) - new Date(b.kickoff_at)));
-  const best = upcomingPicks()
+  const picks = upcomingPicks();
+  const best = picks
     .sort((a, b) => Number(b.rationale?.edge || 0) - Number(a.rationale?.edge || 0))
     .slice(0, 3);
-  const recent = uniqueFixtures(state.fixtures
+  const recentResults = uniqueFixtures(state.fixtures
     .filter(item => effectiveFixtureStatus(item) === "FINISHED")
     .filter(item => item.home_score != null && item.away_score != null)
-    .sort((a, b) => new Date(b.kickoff_at) - new Date(a.kickoff_at)))
-    .slice(0, 3);
+    .sort((a, b) => new Date(b.kickoff_at) - new Date(a.kickoff_at)));
+  const recent = recentResults.slice(0, 3);
+  const featuredFixture = todayGames[0] || upcoming[0] || null;
   const greeting = new Date().getHours() < 12 ? "Bom dia" : new Date().getHours() < 18 ? "Boa tarde" : "Boa noite";
   return `
-    <section class="welcome"><p class="eyebrow">${escapeHtml(greeting)}</p><h2>Veja os jogos e as análises de hoje.</h2></section>
-    <section>
-      <div class="section-head"><div><h2>Jogos de hoje</h2></div><button class="filter-button" type="button" data-route="jogos">Ver jogos</button></div>
-      ${todayGames.length ? `<div class="fixture-grid">${todayGames.slice(0, 3).map(item => gameCard(item)).join("")}</div>` : emptyState("Sem jogos para hoje", "Os jogos confirmados para hoje aparecerão aqui.", "calendar-days")}
+    <section class="home-hero">
+      <div class="home-hero-copy"><p class="eyebrow">${escapeHtml(greeting)} · INTELIGÊNCIA DESPORTIVA</p><span class="hero-index">MARBET / MATCH INTELLIGENCE</span><h2>O jogo começa muito antes do apito.</h2><p class="welcome-note">Leitura precisa de partidas, probabilidades e desempenho.</p><div class="hero-actions"><button class="primary-button" type="button" data-route="jogos">Explorar jogos <i data-lucide="arrow-up-right"></i></button><button class="secondary-button" type="button" data-route="prognosticos">Ver prognósticos</button></div></div>
+      <article class="hero-match ${featuredFixture ? "has-fixture" : "no-fixture"}">
+        ${featuredFixture ? `<div class="hero-match-top"><span>JOGO EM DESTAQUE</span><span class="fixture-status">${statusLabel(effectiveFixtureStatus(featuredFixture))}</span></div><div class="hero-match-teams"><div class="hero-team">${teamBadge(featuredFixture.home_team_id)}<strong>${escapeHtml(teamName(featuredFixture.home_team_id))}</strong></div><span class="hero-match-vs">VS</span><div class="hero-team">${teamBadge(featuredFixture.away_team_id)}<strong>${escapeHtml(teamName(featuredFixture.away_team_id))}</strong></div></div><div class="hero-match-foot"><span>${escapeHtml(competitionName(featuredFixture.competition_id))}</span><strong>${escapeHtml(formatDate(featuredFixture.kickoff_at))}</strong></div>` : `<div class="hero-pitch" aria-hidden="true"><span></span></div><div class="hero-empty-copy"><span>CAMPO / 01</span><strong>À espera do próximo jogo.</strong><small>Os jogos confirmados aparecem aqui.</small></div>`}
+      </article>
     </section>
-    <section>
-      <div class="section-head"><div><h2>Principais palpites</h2></div><button class="filter-button" type="button" data-route="prognosticos">Ver todos</button></div>
-      ${best.length ? `<div class="prediction-grid">${best.map((item, index) => predictionCard(item, index === 0)).join("")}</div>` : emptyState("Sem palpites disponíveis", "Os palpites só aparecem quando há dados reais suficientes.", "chart-no-axes-combined")}
-    </section>
-    <section><div class="section-head"><div><h2>Próximos jogos</h2></div></div>${upcoming.length ? `<div class="fixture-grid">${upcoming.slice(0, 3).map(item => gameCard(item)).join("")}</div>` : emptyState("Sem próximos jogos", "Os próximos jogos aparecerão quando forem atualizados.", "calendar-days")}</section>
-    <section><div class="section-head"><div><h2>Resultados recentes</h2></div><button class="filter-button" type="button" data-route="resultados">Ver resultados</button></div>${recent.length ? `<div class="fixture-grid">${recent.map(item => gameCard(item, false)).join("")}</div>` : emptyState("Sem resultados recentes", "Os resultados oficiais aparecerão depois dos jogos.", "history")}</section>
+    ${state.dataLoaded ? `<section class="dashboard-metrics" aria-label="Resumo de atividade"><article><i data-lucide="calendar-days" aria-hidden="true"></i><div><span>Jogos hoje</span><strong>${todayGames.length}</strong></div></article><article><i data-lucide="chart-no-axes-combined" aria-hidden="true"></i><div><span>Palpites disponíveis</span><strong>${picks.length}</strong></div></article><article><i data-lucide="history" aria-hidden="true"></i><div><span>Resultados recentes</span><strong>${recentResults.length}</strong></div></article></section>` : ""}
+    <div class="home-feed-grid">
+      <section class="home-today"><div class="section-head"><div><p class="eyebrow">AGENDA / 01</p><h2>Jogos de hoje</h2></div><button class="text-link" type="button" data-route="jogos">Calendário completo <i data-lucide="arrow-up-right"></i></button></div>${todayGames.length ? `<div class="fixture-stack">${todayGames.slice(0, 4).map(item => gameCard(item)).join("")}</div>` : emptyState("Sem jogos para hoje", "Os jogos confirmados para hoje aparecerão aqui.", "calendar-days")}</section>
+      <div class="home-insight-column"><section class="home-picks"><div class="section-head"><div><p class="eyebrow">ANÁLISE / 02</p><h2>Oportunidades em foco</h2></div><button class="icon-link" type="button" data-route="prognosticos" aria-label="Ver todos os prognósticos" title="Ver todos os prognósticos"><i data-lucide="arrow-up-right"></i></button></div>${best.length ? `<div class="prediction-stack">${best.slice(0, 2).map((item, index) => predictionCard(item, index === 0)).join("")}</div>` : emptyState("Sem oportunidades", "Os prognósticos surgem quando há dados suficientes.", "chart-no-axes-combined")}</section><section class="home-recent"><div class="section-head"><div><p class="eyebrow">HISTÓRICO / 03</p><h2>Resultados recentes</h2></div><button class="icon-link" type="button" data-route="resultados" aria-label="Ver resultados" title="Ver resultados"><i data-lucide="arrow-up-right"></i></button></div>${recent.length ? `<div class="fixture-stack compact">${recent.slice(0, 2).map(item => gameCard(item, false)).join("")}</div>` : emptyState("Sem resultados recentes", "Os resultados oficiais aparecerão depois dos jogos.", "history")}</section></div>
+    </div>
+    <section class="upcoming-section"><div class="section-head"><div><p class="eyebrow">AGENDA / 04</p><h2>Próximos jogos</h2></div></div>${upcoming.length ? `<div class="fixture-grid">${upcoming.slice(0, 3).map(item => gameCard(item)).join("")}</div>` : emptyState("Sem próximos jogos", "Os próximos jogos aparecerão quando forem atualizados.", "calendar-days")}</section>
   `;
 }
 
 function renderJogos() {
   if (state.dataError) return emptyState("Jogos indisponíveis", "Não foi possível carregar os jogos. Tente novamente.", "wifi-off");
   if (!state.fixtures.length) return emptyState("Ainda não há jogos", "Quando os dados desportivos forem atualizados, os jogos reais aparecerão aqui.", "calendar-days");
-  return `<section><div class="section-head"><div><h2>Jogos disponíveis</h2></div></div><div class="fixture-grid">${state.fixtures.slice(0, 60).map(item => gameCard(item)).join("")}</div></section>`;
+  const groups = new Map();
+  state.fixtures.slice(0, 60).forEach(fixture => {
+    const key = String(fixture.competition_id ?? "unknown");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(fixture);
+  });
+  return `<section class="view-intro"><p class="eyebrow">CENTRO DE PARTIDAS</p><h2>Calendário de jogos</h2><p>${Math.min(state.fixtures.length, 60)} partidas disponíveis na agenda.</p></section><div class="competition-groups">${Array.from(groups.entries()).map(([competitionId, fixtures], index) => `<section class="competition-group"><header><span class="competition-index">${String(index + 1).padStart(2, "0")}</span><h3>${escapeHtml(competitionName(competitionId))}</h3><span class="competition-count">${fixtures.length} jogos</span></header><div class="fixture-list">${fixtures.map(item => gameCard(item)).join("")}</div></section>`).join("")}</div>`;
 }
 
 function renderPrognosticos() {
@@ -484,15 +507,15 @@ function renderPrognosticos() {
   const picks = upcomingPicks();
   const selected = state.selectedFixtureId;
   const visible = selected ? picks.filter(item => item.fixture_id === selected) : picks;
-  if (!selected && !visible.length) return emptyState("Sem palpites disponíveis", "Sem palpite recomendado — os dados disponíveis não demonstram uma vantagem estatística suficientemente clara.", "chart-no-axes-combined");
+  if (!selected && !visible.length) return emptyState("Sem palpites disponíveis", "Sem oportunidade publicada: são necessárias odds atuais correspondidas e critérios de edge e EV cumpridos.", "chart-no-axes-combined");
   const fixture = selected ? state.fixtures.find(item => item.id === selected) : null;
   const clear = selected ? `<button class="filter-button" type="button" data-clear-selection>Ver todos os palpites</button>` : "";
   if (selected) ensureDetail(selected);
   const empty = selected && !visible.length
-    ? `${fixture ? gameCard(fixture, false) : ""}<p class="prediction-disclaimer">Os Profissionais analisaram este jogo, mas não encontrou uma seleção que cumprisse os critérios estatísticos necessários para publicar um palpite. As probabilidades abaixo são apenas estimativas do modelo, não recomendações de aposta.</p>`
+    ? `${fixture ? gameCard(fixture, false) : ""}<p class="prediction-disclaimer">Este jogo foi analisado, mas não existe uma oportunidade que cumpra os critérios estatísticos e de odds atuais. As probabilidades são apenas estimativas do modelo, não recomendações de aposta.</p>`
     : "";
   return `
-    <div class="section-head"><div><h2>${selected ? "Análise do jogo" : "Análises dos jogos"}</h2></div>${clear}</div>
+    ${selected ? `<div class="section-head selection-head"><div><p class="eyebrow">DOSSIÊ DE PARTIDA</p><h2>Análise do jogo</h2></div>${clear}</div>` : `<section class="view-intro"><p class="eyebrow">INTELIGÊNCIA / PROBABILIDADES</p><h2>Prognósticos e valor</h2><p>Estimativas calculadas com os dados disponíveis. Não garantem resultados.</p></section>`}
     <p class="prediction-disclaimer">As probabilidades são estimativas e não garantem resultados.</p>
     ${empty}
     ${visible.length ? `<div class="prediction-grid">${visible.slice(0, 40).map((item, index) => predictionCard(item, index === 0)).join("")}</div>` : ""}
@@ -507,9 +530,17 @@ function renderResultados() {
   const pending = state.history.filter(item => item.status === "PENDING").length;
   const total = correct + incorrect;
   const perf = state.performance?.markets || {};
-  const perfRows = Object.entries(perf).sort(([a], [b]) => (a === "TOTAL" ? -1 : b === "TOTAL" ? 1 : a.localeCompare(b))).map(([key, m]) => `<div class="row"><span>${key === "TOTAL" ? "Todos os mercados" : escapeHtml(marketLabel(key))} (${m.samples})</span><strong>Acerto ${Math.round(m.hit_rate * 100)}%</strong></div>`).join("");
+  const perfRows = Object.entries(perf).sort(([a], [b]) => (a === "TOTAL" ? -1 : b === "TOTAL" ? 1 : a.localeCompare(b))).map(([key, m]) => {
+    const rawRate = Number(m.hit_rate);
+    const rate = Number.isFinite(rawRate) ? Math.min(100, Math.max(0, Math.round(rawRate * 100))) : null;
+    const market = key === "TOTAL" ? "Todos os mercados" : escapeHtml(marketLabel(key));
+    return `<div class="market-performance-row"><div class="market-performance-head"><div><strong>${market}</strong><small>${Number(m.samples) || 0} amostras</small></div><strong>${rate === null ? "—" : `Acerto ${rate}%`}</strong></div><div class="market-performance-track"><span style="width:${rate ?? 0}%"></span></div></div>`;
+  }).join("");
   const accuracy = total ? `${Math.round(correct / total * 100)}%` : "—";
   const errorRate = total ? `${Math.round(incorrect / total * 100)}%` : "—";
+  const accuracyValue = total ? Math.round(correct / total * 100) : 0;
+  const correctNoun = correct === 1 ? "acerto" : "acertos";
+  const evaluatedNoun = total === 1 ? "resultado concluído" : "resultados concluídos";
   if (!state.history.length) return emptyState("Ainda não há resultados", "Os palpites publicados e os respetivos resultados confirmados aparecerão aqui.", "history");
   const historyCard = item => {
     const fixture = predictionFixture(item);
@@ -524,8 +555,12 @@ function renderResultados() {
   const misses = state.history.filter(item => item.status === "SETTLED" && item.is_correct === false);
   const pendingItems = state.history.filter(item => item.status === "PENDING");
   return `
-    <section class="result-summary"><article><span>Total avaliados</span><strong>${total}</strong></article><article><span>Acertos</span><strong>${correct}</strong></article><article><span>Erros</span><strong>${incorrect}</strong></article><article><span>Taxa de acerto</span><strong>${accuracy}</strong></article><article><span>Taxa de erro</span><strong>${errorRate}</strong></article><article><span>Pendentes</span><strong>${pending}</strong></article></section>
-    ${perfRows ? `<article class="panel market-table"><h3>Desempenho dos palpites publicados</h3>${perfRows}<p class="prediction-disclaimer">Amostras pequenas variam muito.</p></article>` : ""}
+    <section class="view-intro"><p class="eyebrow">DESEMPENHO / HISTÓRICO</p><h2>Resultados e consistência</h2><p>Indicadores calculados a partir dos palpites publicados e avaliados.</p></section>
+    <section class="results-overview" aria-label="Resumo de desempenho">
+      <article class="accuracy-panel"><div class="accuracy-ring" style="--accuracy:${accuracyValue}%" role="img" aria-label="Taxa de acerto: ${accuracy}"><span>${accuracy}</span><small>acerto</small></div><div><p class="eyebrow">Desempenho confirmado</p><h2>Palpites avaliados</h2><p>${correct} ${correctNoun} em ${total} ${evaluatedNoun}</p></div></article>
+      <div class="result-summary" aria-label="Indicadores de resultados"><article><span>Total avaliados</span><strong>${total}</strong></article><article><span>Acertos</span><strong>${correct}</strong></article><article><span>Erros</span><strong>${incorrect}</strong></article><article><span>Taxa de erro</span><strong>${errorRate}</strong></article><article><span>Pendentes</span><strong>${pending}</strong></article></div>
+    </section>
+    ${perfRows ? `<article class="panel market-table"><h3>Desempenho por mercado</h3>${perfRows}<p class="prediction-disclaimer">Amostras pequenas variam muito.</p></article>` : ""}
     <div class="section-head"><div><h2>Palpites acertados</h2></div></div>
     ${hits.length ? hits.map(historyCard).join("") : emptyState("Sem acertos avaliados", "Os acertos aparecerão quando houver histórico terminado confirmado.", "circle-check")}
     <div class="section-head"><div><h2>Palpites errados</h2></div></div>
@@ -539,10 +574,8 @@ function renderResultados() {
 
 function renderPerfil() {
   return `
-    <div class="profile-grid">
-      <article class="profile-card"><div class="avatar">${state.user ? escapeHtml(state.user.display_name?.[0]?.toUpperCase()) : "M"}</div><h2>${state.user ? escapeHtml(state.user.display_name) : "Visitante"}</h2><p class="eyebrow">${state.user ? planLabel(state.user.plan) : "Plano gratuito"}</p><button class="primary-button" id="profileAuthButton" type="button">${state.user ? "Terminar sessão" : "Entrar ou criar conta"}</button></article>
-      <article class="panel"><h3>Dados da conta</h3><div class="row"><span>Email</span><strong>${state.user ? escapeHtml(state.user.email) : "Não autenticado"}</strong></div><div class="row"><span>Validade do plano</span><strong>Não indicada</strong></div><div class="row"><span>Favoritos</span><strong>Não configurados</strong></div><div class="row"><span>Notificações</span><strong>Não configuradas</strong></div></article>
-    </div>
+    <section class="view-intro"><p class="eyebrow">ESPAÇO PESSOAL</p><h2>Perfil e conta</h2><p>Gerencie seu acesso e consulte os dados disponíveis.</p></section>
+    <div class="profile-layout"><article class="profile-card"><div class="profile-card-top"><span>MARBET MEMBER</span><i data-lucide="shield-check" aria-hidden="true"></i></div><div class="avatar">${state.user ? escapeHtml(state.user.display_name?.[0]?.toUpperCase()) : "M"}</div><h2>${state.user ? escapeHtml(state.user.display_name) : "Visitante"}</h2><p class="eyebrow">${state.user ? planLabel(state.user.plan) : "Plano gratuito"}</p><button class="primary-button" id="profileAuthButton" type="button">${state.user ? "Terminar sessão" : "Entrar ou criar conta"}</button></article><article class="profile-details"><div class="section-head"><div><p class="eyebrow">CONTA / DADOS</p><h2>Informações da conta</h2></div></div><div class="row"><span>Email</span><strong>${state.user ? escapeHtml(state.user.email) : "Não autenticado"}</strong></div><div class="row"><span>Validade do plano</span><strong>Não indicada</strong></div><div class="row"><span>Favoritos</span><strong>Não configurados</strong></div><div class="row"><span>Notificações</span><strong>Não configuradas</strong></div></article></div>
   `;
 }
 
@@ -626,6 +659,7 @@ async function loadData() {
     state.dataError = error.message;
     setApiState("offline", error.message);
   } finally {
+    state.dataLoaded = true;
     render();
   }
 }
@@ -661,6 +695,8 @@ const authDialog = document.getElementById("authDialog");
 const authForm = document.getElementById("authForm");
 let registerMode = false;
 
+document.getElementById("authCloseButton").addEventListener("click", () => authDialog.close());
+
 function openAuth() {
   registerMode = false;
   document.getElementById("authTitle").textContent = "Entrar";
@@ -691,7 +727,6 @@ document.getElementById("authModeButton").addEventListener("click", () => {
 
 authForm.addEventListener("submit", async event => {
   event.preventDefault();
-  if (event.submitter?.value === "cancel") return authDialog.close();
 
   const email = document.getElementById("email").value.trim();
   const password = document.getElementById("password").value;
@@ -728,7 +763,11 @@ document.getElementById("profileMini").addEventListener("click", () => state.use
 document.getElementById("refreshButton").addEventListener("click", loadData);
 
 const initialRoute = location.hash.replace("#", "");
-if (NAV_ITEMS.some(item => item.id === initialRoute)) state.route = initialRoute;
+const initialItem = NAV_ITEMS.find(item => item.id === initialRoute);
+if (initialItem) {
+  state.route = initialItem.id;
+  pageTitle.textContent = initialItem.label;
+}
 
 buildNavigation();
 render();

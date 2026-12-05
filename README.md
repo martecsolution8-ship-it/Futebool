@@ -30,8 +30,8 @@ python -m pytest -q
 
 ## Variáveis principais
 
-Consulte `.env.example`. `JWT_SECRET_KEY` deve ser gerado aleatoriamente em produção. `DATABASE_URL` deve apontar para PostgreSQL Render em produção.
+Consulte `.env.example`. `JWT_SECRET_KEY` deve ser gerado aleatoriamente em produção. `DATABASE_URL` deve apontar para PostgreSQL Render em produção. A configuração da The Odds API está em [documentation/THE_ODDS_API.md](documentation/THE_ODDS_API.md); a chave é configurada como secret `THE_ODDS_API_KEY` no serviço `marbet-api` do Render.
 
 ## Implantação
 
-O ficheiro `render.yaml` define o serviço de API, o PostgreSQL e a reserva do Worker. Os serviços pagos de Render devem ser confirmados antes da implantação. O Worker será ativado somente após existir uma implementação de tarefas definida; não contém uma rotina fictícia nesta fase.
+O ficheiro `render.yaml` configura o serviço de API; o frontend estático tem configuração própria em `frontend/render.yaml`. A sincronização de dados e odds usa o processo de background já integrado na API. Configura `THE_ODDS_API_KEY` como secret no serviço `marbet-api` antes de ativar recolhas; detalhes e endpoints estão em [documentation/THE_ODDS_API.md](documentation/THE_ODDS_API.md). As migrações correm no arranque do serviço.

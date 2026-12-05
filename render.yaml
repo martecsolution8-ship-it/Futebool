@@ -35,6 +35,24 @@ services:
         sync: false
       - key: FOOTBALL_DATA_BASE_URL
         value: https://api.football-data.org/v4
+      - key: THE_ODDS_API_KEY
+        sync: false
+      - key: THE_ODDS_API_SPORTS
+        value: soccer_epl
+      - key: THE_ODDS_API_REGIONS
+        value: uk,eu
+      - key: THE_ODDS_API_MARKETS
+        value: h2h,totals,btts
+      - key: THE_ODDS_API_SYNC_INTERVAL_MINUTES
+        value: "30"
+      - key: THE_ODDS_API_MAX_ODDS_AGE_MINUTES
+        value: "30"
+      - key: THE_ODDS_API_QUOTA_WARNING_REMAINING
+        value: "100"
+      - key: THE_ODDS_API_MIN_CREDITS_RESERVE
+        value: "10"
+      - key: THE_ODDS_API_EVENT_MARKETS_PER_SYNC
+        value: "2"
       - key: API_FOOTBALL_DAILY_LIMIT
         value: 100
       - key: FOOTBALL_DATA_DAILY_LIMIT
@@ -44,7 +62,7 @@ services:
       - key: API_BACKGROUND_SYNC
         value: "true"
       - key: WORKER_INTERVAL_SECONDS
-        value: 3600
+        value: 1800
       - key: WORKER_RUN_INTELLIGENCE
         value: "false"
       - key: INTELLIGENCE_FUTURE_WINDOW_DAYS

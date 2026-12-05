@@ -1,5 +1,5 @@
-const CACHE = "marbet-shell-v9";
-const SHELL = ["/", "/styles.css", "/app.js", "/app-config.js", "/manifest.webmanifest", "/logo.png", "/favicon.png"];
+const CACHE = "marbet-shell-v21";
+const SHELL = ["/", "/studio.css", "/app.js", "/splash.js", "/app-config.js", "/manifest.webmanifest", "/logo.png", "/favicon.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
