@@ -23,6 +23,17 @@ def normalize_team_name(value: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", decomposed.lower()))
 
 
+# Designações de clube que os fornecedores acrescentam ou omitem ("Hull City AFC" vs "Hull City") e a
+# conjunção de "Brighton & Hove Albion" vs "Brighton and Hove Albion". Só estes tokens são ignorados.
+_IGNORED_TOKENS = {"fc", "afc", "and"}
+
+
+def canonical_team_key(value: str) -> str:
+    """Chave de comparação EXACTA: nome normalizado sem os tokens de _IGNORED_TOKENS."""
+    tokens = [token for token in normalize_team_name(value).split() if token not in _IGNORED_TOKENS]
+    return " ".join(tokens) or normalize_team_name(value)
+
+
 def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
 
@@ -83,10 +94,14 @@ class FixtureMatcher:
         for fixture, home_full, home_short, away_full, away_short in rows:
             fixture_home_names = {normalize_team_name(name) for name in (home_full, home_short) if name}
             fixture_away_names = {normalize_team_name(name) for name in (away_full, away_short) if name}
+            fixture_home_keys = {canonical_team_key(name) for name in (home_full, home_short) if name}
+            fixture_away_keys = {canonical_team_key(name) for name in (away_full, away_short) if name}
             fixture_kickoff = _as_utc(fixture.kickoff_at)
             if abs(fixture_kickoff - kickoff) > self.time_tolerance:
                 continue
-            if home_name in fixture_home_names and away_name in fixture_away_names:
+            if (home_name in fixture_home_names and away_name in fixture_away_names) or (
+                canonical_team_key(home_name) in fixture_home_keys and canonical_team_key(away_name) in fixture_away_keys
+            ):
                 exact.append(fixture)
                 continue
             home_similarity = max((SequenceMatcher(None, home_name, name).ratio() for name in fixture_home_names), default=0)
