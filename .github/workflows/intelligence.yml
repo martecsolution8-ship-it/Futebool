@@ -9,6 +9,10 @@ on:
         description: "Forçar consulta à The Odds API (ignora o intervalo mínimo entre recolhas)"
         type: boolean
         default: false
+      diagnose_only:
+        description: "Só diagnosticar a associação odds/jogos a partir da base de dados (0 créditos, sem pedido à API)"
+        type: boolean
+        default: false
 
 concurrency:
   group: marbet-intelligence
@@ -57,6 +61,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
           ODDS_SYNC_FORCE: ${{ github.event.inputs.force_odds == 'true' }}
+          ODDS_SYNC_DIAGNOSE_ONLY: ${{ github.event.inputs.diagnose_only == 'true' }}
           APP_ENV: production
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/backend
         run: python -m app.run_odds_sync
