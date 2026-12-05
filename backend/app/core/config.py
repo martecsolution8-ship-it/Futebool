@@ -18,6 +18,15 @@ class Settings(BaseSettings):
     football_data_key: str = ""
     football_data_token: str = ""
     football_data_base_url: str = "https://api.football-data.org/v4"
+    the_odds_api_key: str = ""
+    the_odds_api_sports: str = "soccer_epl"
+    the_odds_api_regions: str = "uk,eu"
+    the_odds_api_markets: str = "h2h,totals,btts"
+    the_odds_api_sync_interval_minutes: int = 30
+    the_odds_api_max_odds_age_minutes: int = 30
+    the_odds_api_quota_warning_remaining: int = 100
+    the_odds_api_min_credits_reserve: int = 10
+    the_odds_api_event_markets_per_sync: int = 2
     api_football_daily_limit: int = 100
     football_data_daily_limit: int = 500
     football_data_requests_per_minute: int = 10

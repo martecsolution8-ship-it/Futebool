@@ -30,7 +30,7 @@ from app.models.intelligence import (
     PredictionStatus,
     TrainingRun,
 )
-from app.models.sports import Fixture, FixtureStatus
+from app.models.sports import Fixture, FixtureStatus, OddsSnapshot
 from intelligence.confidence import agreement_score, classify_confidence
 from intelligence.explain import build_explanation
 from intelligence.features.feature_builder import HistoricalIndex, head_to_head, missing_quality, team_history
@@ -49,7 +49,7 @@ from intelligence.models.statistical_models import EloTable
 from intelligence.models.team_strength import fit_strength_model, market_probabilities
 from intelligence.picks import PickCandidate, choose_pick, dedupe_matches, pick_block_reason
 from intelligence.top8 import RankedPrediction, select_top8
-from intelligence.value import assess_value
+from intelligence.value import assess_best_market_offer
 from app.intelligence.strength_pipeline import MIN_MATCHES_PER_TEAM, competition_base_rates, run_backtest
 
 # Calibração dos mercados binários que usam o complemento do lado "mais de".
@@ -500,6 +500,14 @@ class IntelligenceEngine:
             ).order_by(Fixture.kickoff_at.asc())
         ).all()))
         scheduled.sort(key=lambda fixture: fixture_priority(fixture.kickoff_at, self.settings.timezone))
+        current_odds: dict[uuid.UUID, list[OddsSnapshot]] = {}
+        if scheduled:
+            odds_cutoff = now - timedelta(minutes=self.settings.the_odds_api_max_odds_age_minutes)
+            for snapshot in self.db.scalars(select(OddsSnapshot).where(
+                OddsSnapshot.fixture_id.in_([fixture.id for fixture in scheduled]),
+                OddsSnapshot.captured_at >= odds_cutoff,
+            )).all():
+                current_odds.setdefault(snapshot.fixture_id, []).append(snapshot)
 
         created = updated = 0
         published_new = published_kept = no_pick = 0
@@ -641,7 +649,11 @@ class IntelligenceEngine:
                         "summary": explanation["summary"],
                         "factors_for": explanation["factors_for"],
                         "risks": explanation["risks"],
-                        "odds": assess_value(probability, None, self.settings.intelligence_min_ev),
+                        "odds": assess_best_market_offer(
+                            probability, est.market, est.selection, current_odds.get(fixture.id, []), now,
+                            self.settings.the_odds_api_max_odds_age_minutes * 60,
+                            self.settings.intelligence_pick_min_edge, self.settings.intelligence_min_ev,
+                        ),
                         "feature_version": self.feature_version,
                         "form": form,
                     }
@@ -679,7 +691,8 @@ class IntelligenceEngine:
                     fixture_rows[(est.market, est.selection)] = prediction
                     candidate = PickCandidate(est.market, est.selection, probability, float(base_rate), conf.score, quality)
                     pick_candidates.append((candidate, est, {"validated": validated, "conf": conf, "explanation": explanation,
-                                                              "base_rate": base_rate, "edge": edge, "raw": est.raw_probability}))
+                                                              "base_rate": base_rate, "edge": edge, "raw": est.raw_probability,
+                                                              "odds": rationale["odds"]}))
 
                 thresholds = dict(
                     min_probability=self.settings.intelligence_pick_min_probability,
@@ -690,12 +703,19 @@ class IntelligenceEngine:
                 eligible: list[PickCandidate] = []
                 for candidate, est, info in pick_candidates:
                     reason = pick_block_reason(candidate, market_validated=info["validated"], **thresholds)
+                    odds = info["odds"]
+                    if reason is None and not odds.get("assessed"):
+                        reason = "ODDS_INDISPONIVEIS"
+                    elif reason is None and odds.get("edge", -1.0) < self.settings.intelligence_pick_min_edge:
+                        reason = "EDGE_ABAIXO_MINIMO"
+                    elif reason is None and odds.get("expected_value", -1.0) < self.settings.intelligence_min_ev:
+                        reason = "EV_ABAIXO_MINIMO"
                     reasons[(candidate.market, candidate.selection)] = reason
                     if reason is None:
                         eligible.append(candidate)
                         candidates.append(RankedPrediction(
                             str(fixture.id), candidate.market, candidate.selection, candidate.probability,
-                            candidate.confidence, candidate.data_quality, candidate.edge,
+                            candidate.confidence, candidate.data_quality, float(odds["edge"]),
                         ))
 
                 if locked:
@@ -715,6 +735,9 @@ class IntelligenceEngine:
                             "confidence": info["conf"].score, "confidence_level": info["conf"].level,
                             "data_quality": round(quality, 4), "base_rate": round(float(info["base_rate"]), 4),
                             "edge": round(float(info["edge"]), 4), "summary": info["explanation"]["summary"],
+                            "market_edge": round(float(info["odds"]["edge"]), 4),
+                            "expected_value": round(float(info["odds"]["expected_value"]), 4),
+                            "odds": info["odds"],
                             "factors_for": info["explanation"]["factors_for"], "risks": info["explanation"]["risks"],
                             "model": model_name, "published_at": published_at, "kickoff_at": self._aware(fixture.kickoff_at).isoformat(),
                             "competition_id": comp, "home_team_id": home_id, "away_team_id": away_id,

@@ -18,6 +18,7 @@ from app.models.sports import (
     Competition,
     Fixture,
     FixtureStatus,
+    OddsSnapshot,
     Player,
     Season,
     SyncRun,
@@ -28,7 +29,7 @@ from app.models.sports import (
 __all__ = [
     "User", "UserRole", "UserPlan", "UserStatus", "AuditLog",
     "ApiCache", "ApiUsage", "Competition", "Fixture", "FixtureStatus",
-    "Player", "Season", "SyncRun", "SyncStatus", "Team",
+    "OddsSnapshot", "Player", "Season", "SyncRun", "SyncStatus", "Team",
     "BacktestRun", "EngineRun", "EngineRunStatus", "EvaluationMetric",
     "FeatureSnapshot", "ModelStatus", "ModelVersion", "Prediction",
     "PredictionStatus", "TrainingRun",

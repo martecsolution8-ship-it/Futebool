@@ -6,14 +6,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_roles
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.intelligence.engine import IntelligenceEngine
 from app.models.intelligence import BacktestRun, EngineRun, EngineRunStatus, EvaluationMetric, ModelVersion, Prediction, PredictionStatus
-from app.models.sports import Competition, Fixture, FixtureStatus, SyncRun, SyncStatus, Team
+from app.models.sports import Competition, Fixture, FixtureStatus, OddsSnapshot, SyncRun, SyncStatus, Team
 from app.models.user import UserRole
 from intelligence.evaluation import SettledPick, evaluate
 from intelligence.markets import NO_PICK_MESSAGE, REFUSAL_MESSAGES, analysis_eligibility, market_label, selection_label
 from intelligence.picks import dedupe_matches, summarize_settled
+from intelligence.value import assess_best_market_offer, summarize_betting_value
 
 router = APIRouter(prefix="/intelligence", tags=["intelligence"])
 
@@ -39,6 +41,47 @@ def _prediction_dict(p: Prediction) -> dict:
         "is_official_pick": bool((p.rationale or {}).get("published_pick")),
         "rationale": p.rationale or {},
     }
+
+
+def _verified_prediction_dicts(db: Session, rows: list[tuple[Prediction, Fixture]], now: datetime | None = None) -> list[dict]:
+    if not rows:
+        return []
+    settings = get_settings()
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(minutes=settings.the_odds_api_max_odds_age_minutes)
+    snapshots_by_fixture: dict[uuid.UUID, list[OddsSnapshot]] = {}
+    fixture_ids = {fixture.id for _, fixture in rows}
+    for snapshot in db.scalars(select(OddsSnapshot).where(
+        OddsSnapshot.fixture_id.in_(fixture_ids), OddsSnapshot.captured_at >= cutoff,
+    )).all():
+        snapshots_by_fixture.setdefault(snapshot.fixture_id, []).append(snapshot)
+
+    result = []
+    for prediction, fixture in rows:
+        is_future_pending = (
+            prediction.status == PredictionStatus.PENDING
+            and fixture.status == FixtureStatus.SCHEDULED
+            and _aware(fixture.kickoff_at) > now
+        )
+        if is_future_pending:
+            offer = assess_best_market_offer(
+                prediction.probability, prediction.market, prediction.selection,
+                snapshots_by_fixture.get(fixture.id, []), now,
+                settings.the_odds_api_max_odds_age_minutes * 60,
+                settings.intelligence_pick_min_edge, settings.intelligence_min_ev,
+            )
+            verified_pick = _is_pick(prediction) and bool(offer.get("assessed") and offer.get("has_value"))
+        else:
+            offer = (prediction.rationale or {}).get("odds") or {"assessed": False, "has_value": None}
+            verified_pick = _is_pick(prediction)
+        item = _prediction_dict(prediction)
+        item["is_official_pick"] = verified_pick
+        rationale = {**(prediction.rationale or {}), "odds": offer}
+        if _is_pick(prediction):
+            rationale["published_pick"] = verified_pick
+        item["rationale"] = rationale
+        result.append(item)
+    return result
 
 
 def _run_dict(run: EngineRun | None) -> dict | None:
@@ -85,12 +128,15 @@ def predictions(
     limit: int = Query(default=100, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
-    query = select(Prediction).order_by(Prediction.generated_at.desc()).limit(limit)
+    query = select(Prediction, Fixture).join(Fixture, Fixture.id == Prediction.fixture_id)
+    query = query.order_by(Prediction.generated_at.desc()).limit(limit)
     if fixture_id:
         query = query.where(Prediction.fixture_id == fixture_id)
     if market:
         query = query.where(Prediction.market == market)
-    return db.scalars(query).all()
+    rows = db.execute(query).all()
+    return _verified_prediction_dicts(db, [(prediction, fixture) for prediction, fixture in rows],
+                                      datetime.now(timezone.utc))
 
 
 def _is_pick(prediction: Prediction) -> bool:
@@ -99,7 +145,7 @@ def _is_pick(prediction: Prediction) -> bool:
 
 @router.get("/picks")
 def picks(limit: int = Query(default=60, ge=1, le=200), db: Session = Depends(get_db)):
-    """Prognósticos publicados: no máximo UM por jogo, só jogos futuros ainda por começar."""
+    """Oportunidades publicadas com odds ainda atuais e com valor confirmado no pedido."""
     query = (
         select(Prediction, Fixture)
         .join(Fixture, Fixture.id == Prediction.fixture_id)
@@ -116,7 +162,9 @@ def picks(limit: int = Query(default=60, ge=1, le=200), db: Session = Depends(ge
         away=lambda r: r[1].away_team_id,
         kickoff=lambda r: r[1].kickoff_at if r[1].kickoff_at.tzinfo else r[1].kickoff_at.replace(tzinfo=timezone.utc),
     )
-    return [prediction for prediction, _ in rows[:limit]]
+    now = datetime.now(timezone.utc)
+    verified = _verified_prediction_dicts(db, rows[:limit], now)
+    return [item for item in verified if item["is_official_pick"]]
 
 
 @router.get("/performance")
@@ -133,6 +181,26 @@ def performance(db: Session = Depends(get_db)):
     pending_count = db.scalar(
         select(func.count()).select_from(Prediction).where(Prediction.status == PredictionStatus.PENDING, PUBLISHED)
     ) or 0
+    fixture_ids = {prediction.fixture_id for prediction in evaluated}
+    closing_rows = db.scalars(select(OddsSnapshot).where(
+        OddsSnapshot.fixture_id.in_(fixture_ids), OddsSnapshot.is_closing.is_(True),
+    )).all() if fixture_ids else []
+    closing_by_key = {}
+    for snapshot in closing_rows:
+        key = (snapshot.fixture_id, snapshot.bookmaker_key, snapshot.market, snapshot.selection, snapshot.line_key)
+        previous = closing_by_key.get(key)
+        if previous is None or snapshot.captured_at > previous.captured_at:
+            closing_by_key[key] = snapshot
+    betting_rows = []
+    for prediction in evaluated:
+        rationale = prediction.rationale or {}
+        published = rationale.get("published_snapshot") or {}
+        offer = published.get("odds") or {}
+        close = closing_by_key.get((
+            prediction.fixture_id, offer.get("bookmaker_key"), offer.get("provider_market"),
+            offer.get("provider_selection"), offer.get("line_key", ""),
+        ))
+        betting_rows.append((offer.get("price"), close.price if close else None, prediction.is_correct))
     return {
         "total_evaluated": total,
         "correct": correct,
@@ -142,6 +210,7 @@ def performance(db: Session = Depends(get_db)):
         "pending": pending_count,
         "markets": summarize_settled(rows),
         "evaluation": evaluate(_settled_picks(db)),
+        "betting_value": summarize_betting_value(betting_rows),
         "note": "Só inclui prognósticos publicados e resolvidos. Jogos pendentes, adiados, cancelados e anulados não entram na taxa.",
     }
 
@@ -149,24 +218,28 @@ def performance(db: Session = Depends(get_db)):
 @router.get("/top8")
 def top8(limit: int = Query(default=8, ge=1, le=8), db: Session = Depends(get_db)):
     query = (
-        select(Prediction)
+        select(Prediction, Fixture)
         .join(Fixture, Fixture.id == Prediction.fixture_id)
         .where(Prediction.status == PredictionStatus.PENDING, PUBLISHED)
         .where(Fixture.status == FixtureStatus.SCHEDULED, Fixture.kickoff_at > datetime.now(timezone.utc))
         .order_by(Prediction.confidence.desc(), Prediction.probability.desc())
+        .limit(limit * 4)
     )
     # O TOP 8 é uma lista de recomendações: só entram palpites OFICIAIS (publicados após validação do mercado).
-    predictions = [p for p in db.scalars(query).all() if _is_pick(p)]
+    rows = [(prediction, fixture) for prediction, fixture in db.execute(query).all() if _is_pick(prediction)]
+    predictions = _verified_prediction_dicts(db, rows, datetime.now(timezone.utc))
     result = []
     used_fixtures = set()
     for prediction in predictions:
+        if not prediction["is_official_pick"]:
+            continue
         if len(result) >= limit:
             break
-        if prediction.fixture_id in used_fixtures:
+        if prediction["fixture_id"] in used_fixtures:
             continue
-        if prediction.data_quality < 0.40 or prediction.probability < 0.58:
+        if prediction["data_quality"] < 0.40 or prediction["probability"] < 0.58:
             continue
-        used_fixtures.add(prediction.fixture_id)
+        used_fixtures.add(prediction["fixture_id"])
         result.append(prediction)
     return result
 
@@ -179,7 +252,9 @@ def fixture_probabilities(fixture_id: uuid.UUID, db: Session = Depends(get_db)):
     predictions = db.scalars(
         select(Prediction).where(Prediction.fixture_id == fixture_id).order_by(Prediction.market, Prediction.selection)
     ).all()
-    return {"fixture_id": fixture_id, "predictions": predictions}
+    return {"fixture_id": fixture_id,
+            "predictions": _verified_prediction_dicts(db, [(prediction, fixture) for prediction in predictions],
+                                                       datetime.now(timezone.utc))}
 
 
 @router.get("/fixtures/{fixture_id}/analysis")
@@ -207,7 +282,9 @@ def fixture_analysis(fixture_id: uuid.UUID, db: Session = Depends(get_db)):
                 "message": "Sem análise: " + REFUSAL_MESSAGES.get(reason, "dados insuficientes para uma análise fiável."),
                 "probabilities": [], "official_pick": None}
 
-    pick = next((p for p in predictions if _is_pick(p)), None)
+    verified = _verified_prediction_dicts(db, [(prediction, fixture) for prediction in predictions],
+                                          datetime.now(timezone.utc))
+    pick = next((prediction for prediction in verified if prediction["is_official_pick"]), None)
     blocks: dict[str, int] = {}
     for p in predictions:
         reason = (p.rationale or {}).get("pick_block")
@@ -218,7 +295,7 @@ def fixture_analysis(fixture_id: uuid.UUID, db: Session = Depends(get_db)):
         "official_pick": _prediction_dict(pick) if pick else None,
         "message": None if pick else NO_PICK_MESSAGE,
         "pick_blocks": blocks,
-        "probabilities": [_prediction_dict(p) for p in predictions],
+        "probabilities": verified,
         "disclaimer": "Probabilidades são estimativas estatísticas, não garantias. Só o palpite oficial é uma recomendação do MarBet.",
     }
 

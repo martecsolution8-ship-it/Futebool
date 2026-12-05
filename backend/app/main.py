@@ -9,7 +9,7 @@ if root_path not in sys.path:
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, data, health, intelligence
+from app.api.routes import auth, data, health, intelligence, odds
 from app.core.config import get_settings
 from app.admin_bootstrap import bootstrap_admin
 from app.db.session import Base, engine
@@ -36,6 +36,7 @@ app.include_router(health.router)
 app.include_router(auth.router, prefix=settings.api_v1_prefix)
 app.include_router(data.router, prefix=settings.api_v1_prefix)
 app.include_router(intelligence.router, prefix=settings.api_v1_prefix)
+app.include_router(odds.router, prefix=settings.api_v1_prefix)
 
 @app.on_event("startup")
 def validate_database_configuration():

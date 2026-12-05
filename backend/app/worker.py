@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from app.db.session import SessionLocal
 from app.models.sports import ApiUsage, Competition, Fixture, FixtureStatus, Season, SyncRun, SyncStatus
 from app.services.sync_service import SportsSyncService
+from app.services.odds_service import OddsService
 
 
 logger = logging.getLogger(__name__)
@@ -207,12 +208,21 @@ async def _sync_football_data(db, service: SportsSyncService) -> None:
                     return
 
 
+async def _sync_odds(db) -> None:
+    service = OddsService(db)
+    for run in await service.sync_configured_sports():
+        if run.status.value == "FAILED":
+            logger.error("The Odds API synchronization failed for %s: %s",
+                         (run.metadata_json or {}).get("sport_key"), run.error_message)
+
+
 async def run_once() -> None:
     db = SessionLocal()
     try:
         service = SportsSyncService(db)
         await _sync_football_data(db, service)
         await _sync_api_football(db, service)
+        await _sync_odds(db)
         if os.getenv("WORKER_RUN_INTELLIGENCE", "false").lower() in ("0", "false", "no"):
             logger.warning("Inteligência desativada neste processo (WORKER_RUN_INTELLIGENCE=false)")
             return
