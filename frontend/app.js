@@ -89,20 +89,52 @@ function planLabel(plan) {
   return { FREE: "Gratuito", VIP: "VIP", ELITE: "Elite" }[plan] || "Gratuito";
 }
 
+const PROVIDER_FIXTURE_STATUSES = {
+  NS: "SCHEDULED",
+  TBD: "SCHEDULED",
+  TIMED: "SCHEDULED",
+  "1H": "LIVE",
+  "2H": "LIVE",
+  ET: "LIVE",
+  P: "LIVE",
+  BT: "LIVE",
+  LIVE: "LIVE",
+  IN_PLAY: "LIVE",
+  HT: "INTERVAL",
+  INT: "INTERVAL",
+  HALF_TIME: "INTERVAL",
+  PAUSED: "INTERVAL",
+  INTERVAL: "INTERVAL",
+  FT: "FINISHED",
+  AET: "FINISHED",
+  PEN: "FINISHED",
+  FINISHED: "FINISHED",
+  PST: "POSTPONED",
+  POSTPONED: "POSTPONED",
+  CANC: "CANCELLED",
+  ABD: "CANCELLED",
+  CANCELLED: "CANCELLED",
+  SUSP: "SUSPENDED",
+  SUSPENDED: "SUSPENDED",
+};
+
 function effectiveFixtureStatus(fixture) {
   const statistics = fixture?.statistics;
   const rawStatus = statistics?.fixture?.status?.short
     ?? statistics?.status;
   const normalizedRaw = String(rawStatus || "").trim().toUpperCase();
+  const providerStatus = PROVIDER_FIXTURE_STATUSES[normalizedRaw];
 
   const persistedStatus = String(fixture?.status || "").trim().toUpperCase();
 
   if (["FINISHED", "POSTPONED", "CANCELLED", "SUSPENDED"].includes(persistedStatus)) {
     return persistedStatus;
   }
-  if (["HT", "HALF_TIME", "PAUSED", "INTERVAL"].includes(normalizedRaw)) return "INTERVAL";
+  if (providerStatus && providerStatus !== "SCHEDULED") return providerStatus;
 
-  return persistedStatus || "SCHEDULED";
+  return persistedStatus && persistedStatus !== "UNKNOWN"
+    ? persistedStatus
+    : providerStatus || "SCHEDULED";
 }
 
 function statusLabel(status) {
@@ -418,7 +450,7 @@ function upcomingPicks() {
   return state.picks
     .filter(item => {
       const fixture = predictionFixture(item);
-      return fixture && fixture.status === "SCHEDULED" && new Date(fixture.kickoff_at).getTime() > now;
+      return fixture && effectiveFixtureStatus(fixture) === "SCHEDULED" && new Date(fixture.kickoff_at).getTime() > now;
     })
     .sort((a, b) => new Date(predictionFixture(a).kickoff_at) - new Date(predictionFixture(b).kickoff_at));
 }
