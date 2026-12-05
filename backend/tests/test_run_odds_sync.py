@@ -56,3 +56,26 @@ def test_forced_run_served_from_cache_is_not_reported_as_proof(wired, monkeypatc
     wired(lambda request: httpx.Response(200, json=[], headers={"x-requests-remaining": "496"}))
     assert run_odds_sync.main() == 0          # 1.ª: pedido real
     assert run_odds_sync.main() == 3          # 2.ª: cache de 5 min -> sem pedido HTTP -> sem prova
+
+
+def test_diagnosis_lists_unmatched_event_and_candidate_fixture(db, monkeypatch, caplog):
+    from datetime import datetime, timedelta, timezone
+    from app.models.sports import Fixture, OddsSnapshot, Team
+    from test_strength_engine import _league
+    settings = get_settings()
+    monkeypatch.setattr(settings, "the_odds_api_key", SECRET)
+    monkeypatch.setattr(run_odds_sync, "SessionLocal", lambda: db)
+    monkeypatch.setattr(db, "close", lambda: None)
+    kickoff = datetime.now(timezone.utc) + timedelta(days=1)
+    db.add(OddsSnapshot(provider="the-odds-api", provider_event_id="e1", bookmaker_key="b", market="h2h",
+                        selection="HOME", line_key="", price=2.0, captured_at=datetime.now(timezone.utc),
+                        raw_payload={"event": {"home_team": "Brighton and Hove Albion", "away_team": "Arsenal",
+                                               "commence_time": kickoff.isoformat()},
+                                     "match_status": "unmatched", "match_reason": "no_safe_fixture_match"}))
+    db.commit()
+    monkeypatch.setenv("ODDS_SYNC_DIAGNOSE_ONLY", "true")
+    with caplog.at_level("INFO"):
+        assert run_odds_sync.main() == 0
+    assert "unmatched:no_safe_fixture_match=1" in caplog.text
+    assert "Brighton and Hove Albion" in caplog.text
+    assert SECRET not in caplog.text
