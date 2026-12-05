@@ -14,9 +14,10 @@ from app.models.intelligence import BacktestRun, EngineRun, EngineRunStatus, Eva
 from app.models.sports import Competition, Fixture, FixtureStatus, OddsSnapshot, SyncRun, SyncStatus, Team
 from app.models.user import UserRole
 from intelligence.evaluation import SettledPick, evaluate
-from intelligence.markets import NO_PICK_MESSAGE, REFUSAL_MESSAGES, analysis_eligibility, market_label, selection_label
+from intelligence.diagnosis import diagnose_picks
+from intelligence.markets import NO_PICK_MESSAGE, REFUSAL_MESSAGES, analysis_eligibility, evaluation_state, market_label, selection_label
 from intelligence.picks import dedupe_matches, summarize_settled
-from intelligence.value import assess_best_market_offer, summarize_betting_value
+from intelligence.value import assess_best_market_offer, classify_published_offer, summarize_betting_value
 
 router = APIRouter(prefix="/intelligence", tags=["intelligence"])
 
@@ -64,6 +65,7 @@ def _verified_prediction_dicts(db: Session, rows: list[tuple[Prediction, Fixture
             and fixture.status == FixtureStatus.SCHEDULED
             and _aware(fixture.kickoff_at) > now
         )
+        odds_check = None
         if is_future_pending:
             offer = assess_best_market_offer(
                 prediction.probability, prediction.market, prediction.selection,
@@ -71,13 +73,28 @@ def _verified_prediction_dicts(db: Session, rows: list[tuple[Prediction, Fixture
                 settings.the_odds_api_max_odds_age_minutes * 60,
                 settings.intelligence_pick_min_edge, settings.intelligence_min_ev,
             )
-            verified_pick = _is_pick(prediction) and bool(offer.get("assessed") and offer.get("has_value"))
+            if _is_pick(prediction):
+                # O palpite publicado é imutável e guarda as odds do momento da publicação. A idade ou o movimento
+                # das odds atuais mudam apenas o ESTADO mostrado; só escondem o palpite se a opção o pedir.
+                state, visible = classify_published_offer(offer, settings.intelligence_hide_unconfirmed_picks)
+                odds_check = {"status": state, "checked_at": now.isoformat(),
+                              "max_age_minutes": settings.the_odds_api_max_odds_age_minutes}
+                if not offer.get("assessed"):
+                    frozen = ((prediction.rationale or {}).get("published_snapshot") or {}).get("odds")
+                    if frozen and frozen.get("assessed"):
+                        offer = {**frozen, "frozen_at_publication": True}
+                verified_pick = visible
+            else:
+                verified_pick = False
         else:
             offer = (prediction.rationale or {}).get("odds") or {"assessed": False, "has_value": None}
             verified_pick = _is_pick(prediction)
         item = _prediction_dict(prediction)
         item["is_official_pick"] = verified_pick
+        item["evaluation_state"] = evaluation_state(prediction.status, prediction.is_correct, fixture.status)
         rationale = {**(prediction.rationale or {}), "odds": offer}
+        if odds_check is not None:
+            rationale["odds_check"] = odds_check
         if _is_pick(prediction):
             rationale["published_pick"] = verified_pick
         item["rationale"] = rationale
@@ -337,19 +354,29 @@ def history(
     return items[:limit]
 
 
+def _exclusive(call):
+    """Executa uma operação do motor; se outra já estiver em curso devolve 409 em vez de 500."""
+    try:
+        return call()
+    except RuntimeError as exc:
+        if "já está em curso" in str(exc):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        raise
+
+
 @router.post("/admin/train", status_code=status.HTTP_202_ACCEPTED)
 def train(db: Session = Depends(get_db), _: object = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERADMIN))):
-    return IntelligenceEngine(db).train_and_backtest(force=True)
+    return _exclusive(lambda: IntelligenceEngine(db).train_and_backtest(force=True))
 
 
 @router.post("/admin/generate", status_code=status.HTTP_202_ACCEPTED)
 def generate(db: Session = Depends(get_db), _: object = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERADMIN))):
-    return IntelligenceEngine(db).generate_predictions()
+    return _exclusive(lambda: IntelligenceEngine(db).generate_predictions())
 
 
 @router.post("/admin/settle", status_code=status.HTTP_202_ACCEPTED)
 def settle(db: Session = Depends(get_db), _: object = Depends(require_roles(UserRole.ADMIN, UserRole.SUPERADMIN))):
-    return IntelligenceEngine(db).settle_predictions()
+    return _exclusive(lambda: IntelligenceEngine(db).settle_predictions())
 
 
 @router.get("/runs")
@@ -387,7 +414,20 @@ def admin_status(db: Session = Depends(get_db), _: object = Depends(require_role
     else:
         engine_state = "OK"
     parameters = (model.parameters or {}) if model else {}
+    now = datetime.now(timezone.utc)
+    published_active = db.scalar(
+        select(func.count()).select_from(Prediction).join(Fixture, Fixture.id == Prediction.fixture_id).where(
+            Prediction.status == PredictionStatus.PENDING, PUBLISHED,
+            Fixture.status == FixtureStatus.SCHEDULED, Fixture.kickoff_at > now)
+    ) or 0
+    diagnosis = diagnose_picks(
+        last_generation=last_runs["generate_predictions"], generation_meta=generation,
+        published_active=published_active,
+        validated_markets=[k for k, v in (parameters.get("market_validation") or {}).items() if v.get("validated")],
+        now=now,
+    )
     return {
+        "diagnosis": diagnosis,
         "engine": {
             "state": engine_state,
             "model": None if model is None else {

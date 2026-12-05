@@ -23,6 +23,7 @@ class FixtureStatus(str, enum.Enum):
     POSTPONED = "POSTPONED"
     CANCELLED = "CANCELLED"
     SUSPENDED = "SUSPENDED"
+    INTERRUPTED = "INTERRUPTED"
     UNKNOWN = "UNKNOWN"
 
 

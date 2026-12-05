@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     intelligence_min_ev: float = 0.03
     intelligence_future_window_days: int = 7
     intelligence_feature_batch_size: int = 50
+    # False (predefinição): um palpite publicado continua visível enquanto o jogo não começa, com o estado das odds
+    # atuais assinalado (CONFIRMED/MOVED/UNCONFIRMED). True: reproduz o comportamento antigo (esconde se as odds atuais já não dão valor).
+    intelligence_hide_unconfirmed_picks: bool = False
 
     model_config = SettingsConfigDict(
         env_file=".env",

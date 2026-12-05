@@ -61,13 +61,20 @@ def format_run_summary(metadata: dict | None, errors: list[str] | None = None, *
     fresh = _int(meta.get("fixtures_with_fresh_odds"))
     stale = _int(meta.get("fixtures_with_stale_odds"))
     no_odds = _int(meta.get("fixtures_without_odds"))
+    odds_breakdown: dict = meta.get("odds_unavailable_breakdown") or {}
+    received = in_window + _int(meta.get("duplicates_removed"))
 
     lines = [
         f"EXECUÇÃO: {_when(executed_at, timezone_name)}",
+        f"JOGOS RECEBIDOS: {received}",
+        f"JOGOS ELEGÍVEIS: {in_window}",
         f"JOGOS PROCESSADOS: {processed}",
         f"ODDS CORRESPONDIDAS: {fresh}",
         f"PREVISÕES CALCULADAS: {calculated}",
         f"PREVISÕES REJEITADAS: {rejected}",
+        f"  por Edge abaixo do mínimo: {_int(reject_counts.get('EDGE_ABAIXO_MINIMO'))}",
+        f"  por EV abaixo do mínimo: {_int(reject_counts.get('EV_ABAIXO_MINIMO'))}",
+        f"  por odds desactualizadas: {_int(odds_breakdown.get('ODDS_DESACTUALIZADAS'))}",
         f"PALPITES PUBLICADOS: {published_new}",
         f"  novos nesta execução: {published_new}",
         f"  jogos já publicados antes (mantidos, imutáveis): {published_kept}",
@@ -94,10 +101,9 @@ def format_run_summary(metadata: dict | None, errors: list[str] | None = None, *
                 lines.append(f"  {REASON_LABELS.get(reason, reason)}: {_int(count)}  [{reason}]")
         elif calculated == 0:
             lines.append("  nenhuma previsão foi calculada")
-        detail = meta.get("odds_unavailable_breakdown") or {}
-        if detail:
+        if odds_breakdown:
             lines.append("  detalhe das previsões sem odds utilizáveis:")
-            for key, count in sorted(detail.items(), key=lambda item: -_int(item[1])):
+            for key, count in sorted(odds_breakdown.items(), key=lambda item: -_int(item[1])):
                 lines.append(f"    {ODDS_DETAIL_LABELS.get(key, key)}: {_int(count)}")
         better = _int(meta.get("eligible_not_chosen_other_market"))
         locked_eligible = _int(meta.get("eligible_on_locked_fixtures"))

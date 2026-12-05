@@ -216,6 +216,22 @@ async def _sync_odds(db) -> None:
                          (run.metadata_json or {}).get("sport_key"), run.error_message)
 
 
+def _settle_results(db) -> None:
+    """Liquida prognósticos publicados cujo jogo já terminou. Não corre modelos nem carrega numpy/scipy/sklearn.
+
+    Mantém-se ativo com WORKER_RUN_INTELLIGENCE=false (a liquidação não é inteligência). Desativar: WORKER_SETTLE_RESULTS=false.
+    """
+    if os.getenv("WORKER_SETTLE_RESULTS", "true").lower() in ("0", "false", "no"):
+        return
+    try:
+        from app.intelligence.settlement import settle_published
+        outcome = settle_published(db)
+        logger.warning("Liquidação leve: %s", outcome)
+    except Exception:
+        db.rollback()
+        logger.exception("Liquidação leve falhou")
+
+
 async def run_once() -> None:
     db = SessionLocal()
     try:
@@ -223,6 +239,7 @@ async def run_once() -> None:
         await _sync_football_data(db, service)
         await _sync_api_football(db, service)
         await _sync_odds(db)
+        _settle_results(db)
         if os.getenv("WORKER_RUN_INTELLIGENCE", "false").lower() in ("0", "false", "no"):
             logger.warning("Inteligência desativada neste processo (WORKER_RUN_INTELLIGENCE=false)")
             return

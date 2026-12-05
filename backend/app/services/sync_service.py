@@ -21,6 +21,7 @@ from app.models.sports import (
     SyncStatus,
     Team,
 )
+from app.services.fixture_state import resolve_fixture_update
 from app.services.sports_adapters import ApiFootballAdapter, FootballDataAdapter
 
 
@@ -399,9 +400,13 @@ class SportsSyncService:
                     fixture.away_team_id = away_team.id
                     fixture.round = item.get("round")
                     fixture.kickoff_at = self._normalize_datetime(item["kickoff_at"])
-                    fixture.status = FixtureStatus(item["status"])
-                    fixture.home_score = item.get("home_score")
-                    fixture.away_score = item.get("away_score")
+                    new_status, new_home, new_away, _ = resolve_fixture_update(
+                        fixture.status.value, fixture.home_score, fixture.away_score,
+                        item["status"], item.get("home_score"), item.get("away_score"),
+                    )
+                    fixture.status = FixtureStatus(new_status)
+                    fixture.home_score = new_home
+                    fixture.away_score = new_away
                     fixture.home_score_halftime = item.get("home_score_halftime")
                     fixture.away_score_halftime = item.get("away_score_halftime")
                     fixture.statistics = item.get("statistics", {})

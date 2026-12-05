@@ -50,6 +50,32 @@ def test_funnel_identity_and_no_new_picks_reasons(db):
     assert f"PREVISÕES CALCULADAS: {meta['predictions_calculated']}" in text
 
 
+def test_summary_reports_exact_stage_and_rejection_counts():
+    text = format_run_summary({
+        "eligible_fixtures": 5,
+        "duplicates_removed": 2,
+        "analyzed": 4,
+        "predictions_calculated": 10,
+        "predictions_eligible": 2,
+        "reject_counts": {"EDGE_ABAIXO_MINIMO": 3, "EV_ABAIXO_MINIMO": 2, "ODDS_INDISPONIVEIS": 3},
+        "odds_unavailable_breakdown": {"ODDS_DESACTUALIZADAS": 1},
+        "published_new": 0,
+        "published_kept": 2,
+        "published_active_after_run": 2,
+    })
+
+    assert "JOGOS RECEBIDOS: 7" in text
+    assert "JOGOS ELEGÍVEIS: 5" in text
+    assert "JOGOS PROCESSADOS: 4" in text
+    assert "PREVISÕES REJEITADAS: 8" in text
+    assert "por Edge abaixo do mínimo: 3" in text
+    assert "por EV abaixo do mínimo: 2" in text
+    assert "por odds desactualizadas: 1" in text
+    assert "novos nesta execução: 0" in text
+    assert "mantidos, imutáveis): 2" in text
+    assert "activos na base de dados após a execução: 2" in text
+
+
 def test_already_published_pick_is_kept_not_new_and_still_served(client, db):
     """Reproduz a inconsistência: Worker diz 0 novos, a página continua a ter o palpite antigo."""
     _league(db)

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 for _candidate in (Path(__file__).resolve().parents[2], Path(__file__).resolve().parents[3]):
@@ -19,6 +20,7 @@ for _candidate in (Path(__file__).resolve().parents[2], Path(__file__).resolve()
 from app.core.config import get_settings
 from app.db.fingerprint import database_fingerprint
 from app.intelligence import immutability  # noqa: F401  (regista a proteção dos palpites publicados)
+from app.intelligence.settlement import settle_published
 from app.models.intelligence import (
     BacktestRun,
     EngineRun,
@@ -65,20 +67,39 @@ def serialized_engine_operation(method):
     @wraps(method)
     def guarded(self, *args, **kwargs):
         with _OPERATION_LOCK:
+            lock_conn = None
             advisory_acquired = False
             bind = getattr(self.db, "bind", None)
             dialect = getattr(bind, "dialect", None)
             if dialect is not None and dialect.name == "postgresql":
-                advisory_acquired = bool(self.db.scalar(text(
-                    "SELECT pg_try_advisory_lock(:key)"
-                ), {"key": _ADVISORY_LOCK_KEY}))
+                # O lock de sessão do PostgreSQL pertence à LIGAÇÃO e a Session devolve a sua ao pool a cada commit:
+                # por isso o lock é tomado e libertado numa ligação própria, durante toda a operação.
+                lock_conn = bind.connect() if isinstance(bind, Engine) else None
+                runner = lock_conn if lock_conn is not None else self.db
+                try:
+                    advisory_acquired = bool(runner.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": _ADVISORY_LOCK_KEY}))
+                except Exception:
+                    if lock_conn is not None:
+                        lock_conn.close()
+                    raise
                 if not advisory_acquired:
+                    if lock_conn is not None:
+                        lock_conn.close()
                     raise RuntimeError("Outra execução do motor MarBet já está em curso.")
             try:
                 return method(self, *args, **kwargs)
             finally:
                 if advisory_acquired:
-                    self.db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _ADVISORY_LOCK_KEY})
+                    if lock_conn is not None:
+                        try:
+                            lock_conn.scalar(text("SELECT pg_advisory_unlock(:key)"), {"key": _ADVISORY_LOCK_KEY})
+                            lock_conn.commit()
+                            lock_conn.close()
+                        except Exception:
+                            lock_conn.invalidate()   # descarta a ligação: o lock desaparece com ela
+                            lock_conn.close()
+                    else:
+                        self.db.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": _ADVISORY_LOCK_KEY})
     return guarded
 
 
@@ -112,7 +133,7 @@ class IntelligenceEngine:
         self.settings = get_settings()
 
     model_code = "strength-dc"
-    model_label = "2.1.0"
+    model_label = "2.1.1"
 
     def _model_version(self) -> ModelVersion:
         model = self.db.scalar(select(ModelVersion).where(ModelVersion.code == self.model_code, ModelVersion.version == self.model_label))
@@ -451,7 +472,6 @@ class IntelligenceEngine:
 
     # ------------------------------------------------------------------ geração
 
-    @serialized_engine_operation
     def _count_active_published(self, now: datetime) -> int:
         """Palpites publicados, pendentes, de jogos futuros ainda agendados: é o que a página pode mostrar."""
         published = Prediction.rationale["published_pick"].as_boolean().is_(True)
@@ -462,6 +482,7 @@ class IntelligenceEngine:
             )
         ) or 0)
 
+    @serialized_engine_operation
     def generate_predictions(self) -> EngineRun:
         run = EngineRun(operation="generate_predictions", status=EngineRunStatus.RUNNING)
         model = self._model_version()
@@ -871,41 +892,11 @@ class IntelligenceEngine:
         self.db.commit()
         settled = voided = unrecognized = 0
         try:
-            # Só palpites PUBLICADOS e ainda PENDENTES: o que já foi liquidado nunca é liquidado outra vez.
-            predictions = [p for p in self.db.scalars(select(Prediction).where(Prediction.status == PredictionStatus.PENDING)).all()
-                           if (p.rationale or {}).get("published_pick")]
-            for prediction in predictions:
-                fixture = self.db.get(Fixture, prediction.fixture_id)
-                if fixture is None:
-                    continue
-                state = settlement_state(fixture.status, fixture.home_score, fixture.away_score)
-                if state == "VOID":
-                    # Adiado/cancelado/suspenso: nunca é contado como acerto nem erro.
-                    prediction.status = PredictionStatus.VOID
-                    prediction.actual_outcome = "VOID"
-                    prediction.is_correct = None
-                    prediction.settled_at = None
-                    voided += 1
-                    continue
-                if state != "READY":
-                    continue
-                verdict = settle_selection(prediction.market, prediction.selection, fixture.home_score, fixture.away_score)
-                if verdict is None:
-                    unrecognized += 1   # mercado desconhecido: fica pendente em vez de ser classificado à sorte
-                    continue
-                prediction.actual_outcome = actual_outcome(prediction.market, prediction.selection, fixture.home_score, fixture.away_score)
-                prediction.settled_at = datetime.now(timezone.utc)
-                if verdict == PUSH:
-                    # Empate anula aposta com empate: reembolso, não é acerto nem erro.
-                    prediction.status = PredictionStatus.VOID
-                    prediction.is_correct = None
-                else:
-                    prediction.status = PredictionStatus.SETTLED
-                    prediction.is_correct = verdict == "WIN"
-                    settled += 1
+            outcome = settle_published(self.db)
+            settled, voided, unrecognized = outcome["settled"], outcome["voided"], outcome["unrecognized"]
             self.db.commit()
             run.status = EngineRunStatus.SUCCESS
-            run.records_processed = len(predictions)
+            run.records_processed = outcome["examined"]
             run.records_created = settled
             run.metadata_json = {"settled": settled, "voided": voided, "unrecognized": unrecognized}
             run.completed_at = datetime.now(timezone.utc)

@@ -111,10 +111,10 @@ class ApiFootballAdapter(SportsDataAdapter):
         status_map = {
             "NS": "SCHEDULED", "TBD": "SCHEDULED",
             "1H": "LIVE", "2H": "LIVE", "ET": "LIVE", "P": "LIVE", "BT": "LIVE", "LIVE": "LIVE",
-            "HT": "INTERVAL", "INT": "INTERVAL",
+            "HT": "INTERVAL", "INT": "INTERRUPTED",
             "FT": "FINISHED", "AET": "FINISHED", "PEN": "FINISHED",
             "PST": "POSTPONED",
-            "CANC": "CANCELLED", "ABD": "CANCELLED",
+            "CANC": "CANCELLED", "ABD": "INTERRUPTED",
             "SUSP": "SUSPENDED",
         }
         return {
