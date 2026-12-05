@@ -20,10 +20,11 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import aliased
 
 from app.core.config import get_settings
 from app.db.session import SessionLocal
-from app.models.sports import ApiUsage, OddsSnapshot, SyncRun, SyncStatus
+from app.models.sports import ApiUsage, Fixture, OddsSnapshot, SyncRun, SyncStatus, Team
 from app.services.odds_service import OddsService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -43,6 +44,51 @@ async def _collect(db, service: OddsService, sport_keys: list[str], force: bool)
     return await service.sync_configured_sports()
 
 
+def _diagnose_matching(db, settings, limit: int = 40) -> None:
+    """Explica, por evento, porque é que as odds recentes têm (ou não) jogo associado.
+
+    Só lê a base de dados (0 créditos). Imprime nomes de equipas e horas, que são dados públicos.
+    """
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=settings.the_odds_api_max_odds_age_minutes)
+    event_ids = db.scalars(select(OddsSnapshot.provider_event_id).where(
+        OddsSnapshot.provider == PROVIDER, OddsSnapshot.captured_at >= cutoff).distinct().limit(limit)).all()
+    if not event_ids:
+        logger.info("Diagnóstico de associação: sem odds recentes na base de dados.")
+        return
+    reasons: dict[str, int] = {}
+    detail: list[tuple[dict, str, str]] = []
+    for event_id in event_ids:
+        snap = db.scalar(select(OddsSnapshot).where(
+            OddsSnapshot.provider == PROVIDER, OddsSnapshot.provider_event_id == event_id,
+        ).order_by(OddsSnapshot.captured_at.desc()).limit(1))
+        raw = snap.raw_payload or {}
+        status = "matched" if snap.fixture_id else str(raw.get("match_status") or "unmatched")
+        reason = str(raw.get("match_reason") or "n/d")
+        reasons[f"{status}:{reason}"] = reasons.get(f"{status}:{reason}", 0) + 1
+        if status != "matched":
+            detail.append((raw.get("event") or {}, status, reason))
+    logger.info("Diagnóstico de associação (%d eventos): %s", len(event_ids),
+                ", ".join(f"{k}={v}" for k, v in sorted(reasons.items())))
+    home, away = aliased(Team), aliased(Team)
+    for event, status, reason in detail[:20]:
+        logger.info("  SEM JOGO [%s/%s] Odds API: '%s' vs '%s' @ %s", status, reason,
+                    event.get("home_team"), event.get("away_team"), event.get("commence_time"))
+        try:
+            kickoff = datetime.fromisoformat(str(event.get("commence_time", "")).replace("Z", "+00:00"))
+            kickoff = kickoff.replace(tzinfo=timezone.utc) if kickoff.tzinfo is None else kickoff.astimezone(timezone.utc)
+        except ValueError:
+            continue
+        rows = db.execute(
+            select(Fixture.kickoff_at, home.name, away.name)
+            .join(home, home.id == Fixture.home_team_id).join(away, away.id == Fixture.away_team_id)
+            .where(Fixture.kickoff_at >= kickoff - timedelta(hours=3), Fixture.kickoff_at <= kickoff + timedelta(hours=3))
+            .limit(6)).all()
+        if not rows:
+            logger.info("      nenhum jogo na base de dados dentro de ±3 h desta hora")
+        for when, home_name, away_name in rows:
+            logger.info("      BD: '%s' vs '%s' @ %s", home_name, away_name, when)
+
+
 def main() -> int:
     settings = get_settings()
     if not settings.the_odds_api_key:
@@ -52,6 +98,15 @@ def main() -> int:
     if not sport_keys:
         logger.error("THE_ODDS_API_SPORTS está vazia. Nenhuma consulta foi feita.")
         return 2
+
+    if os.getenv("ODDS_SYNC_DIAGNOSE_ONLY", "false").strip().lower() in ("1", "true", "yes"):
+        db = SessionLocal()
+        try:
+            logger.info("Modo diagnóstico: nenhum pedido à The Odds API será feito (0 créditos).")
+            _diagnose_matching(db, settings)
+            return 0
+        finally:
+            db.close()
 
     force = _forced()
     started_at = datetime.now(timezone.utc)
@@ -98,6 +153,9 @@ def main() -> int:
             OddsSnapshot.fixture_id.is_not(None))) or 0
         logger.info("Odds na base de dados com menos de %d min: %d (com jogo associado: %d, em %d jogos distintos)",
                     settings.the_odds_api_max_odds_age_minutes, fresh_total, fresh_matched, fresh_fixtures)
+
+        if fresh_total and fresh_matched < fresh_total:
+            _diagnose_matching(db, settings)
 
         http_errors = [item for item in usage if item.http_status is None or not (200 <= item.http_status < 300)]
         if failed or http_errors:
