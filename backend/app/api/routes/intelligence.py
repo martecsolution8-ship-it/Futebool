@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.api.dependencies import require_roles
 from app.core.config import get_settings
+from app.db.fingerprint import database_fingerprint
 from app.db.session import get_db
 from app.intelligence.engine import IntelligenceEngine
 from app.models.intelligence import BacktestRun, EngineRun, EngineRunStatus, EvaluationMetric, ModelVersion, Prediction, PredictionStatus
@@ -393,6 +394,7 @@ def admin_status(db: Session = Depends(get_db), _: object = Depends(require_role
                 "code": model.code, "version": model.version, "status": model.status, "algorithm": model.algorithm,
                 "trained_at": model.trained_at, "data_from": model.data_from, "data_to": model.data_to},
         },
+        "database": database_fingerprint(get_settings().database_url),
         "last_runs": last_runs,
         "last_generation": {
             "analyzed_games": generation.get("analyzed"),
@@ -401,6 +403,16 @@ def admin_status(db: Session = Depends(get_db), _: object = Depends(require_role
             "published_kept": generation.get("published_kept"),
             "no_pick_games": generation.get("no_pick"),
             "pick_blocks": generation.get("pick_blocks", {}),
+            "executed_at": generation.get("executed_at"),
+            "fixtures_with_fresh_odds": generation.get("fixtures_with_fresh_odds"),
+            "fixtures_with_stale_odds": generation.get("fixtures_with_stale_odds"),
+            "fixtures_without_odds": generation.get("fixtures_without_odds"),
+            "predictions_calculated": generation.get("predictions_calculated"),
+            "predictions_eligible": generation.get("predictions_eligible"),
+            "reject_counts": generation.get("reject_counts", {}),
+            "odds_unavailable_breakdown": generation.get("odds_unavailable_breakdown", {}),
+            "published_active_after_run": generation.get("published_active_after_run"),
+            "worker_database": generation.get("db"),
             "refused_sample": (generation.get("refused") or [])[:50],
             "data_sources": generation.get("data_sources"),
             "data_updated_at": generation.get("data_updated_at"),
