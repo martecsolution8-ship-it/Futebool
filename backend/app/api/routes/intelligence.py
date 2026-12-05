@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
@@ -9,7 +9,7 @@ from app.api.dependencies import require_roles
 from app.db.session import get_db
 from app.intelligence.engine import IntelligenceEngine
 from app.models.intelligence import BacktestRun, EngineRun, EngineRunStatus, EvaluationMetric, ModelVersion, Prediction, PredictionStatus
-from app.models.sports import Competition, Fixture, FixtureStatus, SyncRun, SyncStatus
+from app.models.sports import Competition, Fixture, FixtureStatus, SyncRun, SyncStatus, Team
 from app.models.user import UserRole
 from intelligence.evaluation import SettledPick, evaluate
 from intelligence.markets import NO_PICK_MESSAGE, REFUSAL_MESSAGES, analysis_eligibility, market_label, selection_label
@@ -335,3 +335,57 @@ def admin_status(db: Session = Depends(get_db), _: object = Depends(require_role
         "errors": errors,
         "sync_errors": sync_errors,
     }
+
+
+@router.get("/app-notifications")
+def app_notifications(
+    since: int | None = Query(default=None, ge=0, description="Marca temporal em milissegundos (epoch). Sem valor: só devolve server_time."),
+    db: Session = Depends(get_db),
+):
+    """Feed para as notificações da app Android, derivado dos prognósticos PUBLICADOS (sem tabela nova).
+
+    Eventos: prognóstico novo, prognóstico acertado, prognóstico falhado. Anulados (VOID) nunca notificam.
+    Primeira chamada (sem `since`): devolve apenas `server_time`, para a app não notificar o histórico.
+    A janela tem 5 min de sobreposição; a app deduplica pelo `id` de cada item.
+    """
+    now = datetime.now(timezone.utc)
+    server_time = int(now.timestamp() * 1000)
+    if since is None:
+        return {"server_time": server_time, "items": []}
+    start = datetime.fromtimestamp(max(since, 0) / 1000, tz=timezone.utc) - timedelta(minutes=5)
+
+    def _ms(value: datetime | None) -> int:
+        return int(_aware(value).timestamp() * 1000) if value else server_time
+
+    def _teams(fixture_id) -> tuple[str, str, Fixture | None]:
+        fixture = db.get(Fixture, fixture_id)
+        if fixture is None:
+            return "?", "?", None
+        home, away = db.get(Team, fixture.home_team_id), db.get(Team, fixture.away_team_id)
+        return (home.name if home else "?"), (away.name if away else "?"), fixture
+
+    items: list[dict] = []
+    new_rows = db.scalars(
+        select(Prediction).where(Prediction.status == PredictionStatus.PENDING, PUBLISHED, Prediction.generated_at > start)
+        .order_by(Prediction.generated_at.asc()).limit(30)
+    ).all()
+    for p in new_rows:
+        home, away, _ = _teams(p.fixture_id)
+        items.append({"id": f"pick:{p.id}", "type": "new_pick", "ts": _ms(p.generated_at),
+                      "title": "Novo prognóstico",
+                      "body": f"{home} x {away}: {selection_label(p.market, p.selection)} ({market_label(p.market)})"})
+
+    done_rows = db.scalars(
+        select(Prediction).where(Prediction.status == PredictionStatus.SETTLED, PUBLISHED,
+                                Prediction.is_correct.is_not(None), Prediction.settled_at > start)
+        .order_by(Prediction.settled_at.asc()).limit(30)
+    ).all()
+    for p in done_rows:
+        home, away, fixture = _teams(p.fixture_id)
+        score = f" ({fixture.home_score}-{fixture.away_score})" if fixture and fixture.home_score is not None and fixture.away_score is not None else ""
+        items.append({"id": f"result:{p.id}", "type": "pick_won" if p.is_correct else "pick_lost", "ts": _ms(p.settled_at),
+                      "title": "Prognóstico acertado" if p.is_correct else "Prognóstico falhado",
+                      "body": f"{home} x {away}{score}: {selection_label(p.market, p.selection)}"})
+
+    items.sort(key=lambda i: i["ts"])
+    return {"server_time": server_time, "items": items}
