@@ -18,6 +18,7 @@ import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
@@ -25,6 +26,7 @@ from sqlalchemy.orm import aliased
 from app.core.config import get_settings
 from app.db.session import SessionLocal
 from app.models.sports import ApiUsage, Fixture, OddsSnapshot, SyncRun, SyncStatus, Team
+from app.services.fixture_matcher import canonical_team_key
 from app.services.odds_service import OddsService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -82,11 +84,16 @@ def _diagnose_matching(db, settings, limit: int = 40) -> None:
             select(Fixture.kickoff_at, home.name, away.name)
             .join(home, home.id == Fixture.home_team_id).join(away, away.id == Fixture.away_team_id)
             .where(Fixture.kickoff_at >= kickoff - timedelta(hours=3), Fixture.kickoff_at <= kickoff + timedelta(hours=3))
-            .limit(6)).all()
-        if not rows:
-            logger.info("      nenhum jogo na base de dados dentro de ±3 h desta hora")
-        for when, home_name, away_name in rows:
-            logger.info("      BD: '%s' vs '%s' @ %s", home_name, away_name, when)
+        ).all()
+        want_home, want_away = canonical_team_key(str(event.get("home_team") or "")), canonical_team_key(str(event.get("away_team") or ""))
+        scored = sorted(((SequenceMatcher(None, want_home, canonical_team_key(h)).ratio()
+                          + SequenceMatcher(None, want_away, canonical_team_key(a)).ratio()) / 2, when, h, a)
+                        for when, h, a in rows)[::-1]
+        close = [item for item in scored if item[0] >= 0.6][:3]
+        if not close:
+            logger.info("      sem jogo com nomes parecidos na base de dados (%d jogos dentro de ±3 h) -> jogo em falta na BD", len(rows))
+        for score, when, home_name, away_name in close:
+            logger.info("      BD parecido (%.2f): '%s' vs '%s' @ %s", score, home_name, away_name, when)
 
 
 def main() -> int:
