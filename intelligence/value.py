@@ -209,6 +209,23 @@ def assess_best_market_offer(
     }
 
 
+def classify_published_offer(offer: dict | None, hide_unconfirmed: bool = False) -> tuple[str, bool]:
+    """Estado da confirmação das odds ATUAIS de um palpite já publicado e se continua visível.
+
+    CONFIRMED:   as odds atuais ainda cumprem edge e EV.
+    MOVED:       há odds atuais completas, mas já não cumprem edge/EV.
+    UNCONFIRMED: não há odds atuais completas (nunca foram recolhidas, ou passaram do prazo).
+
+    O palpite publicado é imutável e guarda as odds do momento da publicação; a idade ou o movimento das odds
+    NÃO o apagam da lista (a menos que `hide_unconfirmed` seja True): só alteram o estado mostrado.
+    """
+    offer = offer or {}
+    if offer.get("assessed") and offer.get("has_value"):
+        return "CONFIRMED", True
+    state = "MOVED" if offer.get("assessed") else "UNCONFIRMED"
+    return state, not hide_unconfirmed
+
+
 def summarize_betting_value(rows) -> dict:
     """ROI de stake unitária e CLV médio apenas onde odd/resultados existem."""
     profits = []

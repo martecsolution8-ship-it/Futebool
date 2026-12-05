@@ -101,7 +101,7 @@ const PROVIDER_FIXTURE_STATUSES = {
   LIVE: "LIVE",
   IN_PLAY: "LIVE",
   HT: "INTERVAL",
-  INT: "INTERVAL",
+  INT: "INTERRUPTED",
   HALF_TIME: "INTERVAL",
   PAUSED: "INTERVAL",
   INTERVAL: "INTERVAL",
@@ -112,13 +112,26 @@ const PROVIDER_FIXTURE_STATUSES = {
   PST: "POSTPONED",
   POSTPONED: "POSTPONED",
   CANC: "CANCELLED",
-  ABD: "CANCELLED",
+  ABD: "INTERRUPTED",
   CANCELLED: "CANCELLED",
   SUSP: "SUSPENDED",
   SUSPENDED: "SUSPENDED",
 };
 
+const STALE_LIVE_MS = 4 * 60 * 60 * 1000;
+
+// Um jogo "a decorrer" há mais de 4 h sem atualização do fornecedor não é apresentado como ao vivo:
+// fica "Por confirmar". Nunca se assume que terminou: só o estado oficial do fornecedor o decide.
 function effectiveFixtureStatus(fixture) {
+  const status = providerEffectiveFixtureStatus(fixture);
+  if ((status === "LIVE" || status === "INTERVAL") && fixture?.kickoff_at) {
+    const kickoff = new Date(fixture.kickoff_at).getTime();
+    if (Number.isFinite(kickoff) && Date.now() - kickoff > STALE_LIVE_MS) return "UNKNOWN";
+  }
+  return status;
+}
+
+function providerEffectiveFixtureStatus(fixture) {
   const statistics = fixture?.statistics;
   const rawStatus = statistics?.fixture?.status?.short
     ?? statistics?.status;
@@ -127,7 +140,7 @@ function effectiveFixtureStatus(fixture) {
 
   const persistedStatus = String(fixture?.status || "").trim().toUpperCase();
 
-  if (["FINISHED", "POSTPONED", "CANCELLED", "SUSPENDED"].includes(persistedStatus)) {
+  if (["FINISHED", "POSTPONED", "CANCELLED", "SUSPENDED", "INTERRUPTED"].includes(persistedStatus)) {
     return persistedStatus;
   }
   if (providerStatus && providerStatus !== "SCHEDULED") return providerStatus;
@@ -151,6 +164,7 @@ function statusLabel(status) {
     CANCELLED: "Cancelado",
     POSTPONED: "Adiado",
     SUSPENDED: "Suspenso",
+    INTERRUPTED: "Interrompido",
     UNKNOWN: "Por confirmar",
   }[normalized] || "Por confirmar";
 }

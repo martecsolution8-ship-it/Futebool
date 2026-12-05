@@ -47,6 +47,9 @@ def elo_expected(rating_a: float, rating_b: float) -> float:
     return 1.0 / (1.0 + 10.0 ** ((rating_b - rating_a) / 400.0))
 
 
+HOME_ADVANTAGE = 65.0   # pontos Elo somados à equipa que joga em casa
+
+
 class EloTable:
     def __init__(self, base_rating: float = 1500.0, k_factor: float = 20.0):
         self.base_rating = base_rating
@@ -57,8 +60,10 @@ class EloTable:
         return self.ratings.get(team, self.base_rating)
 
     def probability(self, home_team: str, away_team: str) -> tuple[float, float, float]:
-        elo_home = elo_expected(self.rating(home_team), self.rating(away_team) + 65.0)
-        elo_away = 1.0 - elo_expected(self.rating(away_team), self.rating(home_team) - 65.0)
+        # A vantagem de casa SOMA-SE à equipa da casa. (Antes somava-se ao visitante e o cálculo do visitante
+        # dava exatamente o mesmo valor: P(casa) era sempre igual a P(fora), qualquer que fosse a diferença de forças.)
+        elo_home = elo_expected(self.rating(home_team) + HOME_ADVANTAGE, self.rating(away_team))
+        elo_away = 1.0 - elo_home
         draw = max(0.12, 0.26 - abs(elo_home - 0.5) * 0.18)
         home = (1.0 - draw) * elo_home
         away = (1.0 - draw) * elo_away
@@ -72,7 +77,7 @@ class EloTable:
             actual = 0.5
         else:
             actual = 0.0
-        expected = elo_expected(self.rating(home_team), self.rating(away_team) + 65.0)
+        expected = elo_expected(self.rating(home_team) + HOME_ADVANTAGE, self.rating(away_team))
         goal_factor = 1.0 + min(abs(home_goals - away_goals) * 0.25, 0.75)
         delta = self.k_factor * goal_factor * (actual - expected)
         self.ratings[home_team] = self.rating(home_team) + delta

@@ -286,7 +286,7 @@ def actual_outcome(market: str, selection: str, home_goals: int, away_goals: int
 
 
 # Estados de jogo (strings, iguais aos da enumeração FixtureStatus).
-_VOID_STATES = {"CANCELLED", "SUSPENDED", "POSTPONED"}
+_VOID_STATES = {"CANCELLED", "SUSPENDED", "POSTPONED", "INTERRUPTED"}
 
 
 def settlement_state(fixture_status: str, home_goals: int | None, away_goals: int | None) -> str:
@@ -307,7 +307,8 @@ def analysis_eligibility(fixture_status: str, kickoff_at: datetime, now: datetim
     if status == "FINISHED":
         return False, "JOGO_TERMINADO"
     if status in _VOID_STATES:
-        return False, {"POSTPONED": "JOGO_ADIADO", "CANCELLED": "JOGO_CANCELADO", "SUSPENDED": "JOGO_SUSPENSO"}[status]
+        return False, {"POSTPONED": "JOGO_ADIADO", "CANCELLED": "JOGO_CANCELADO", "SUSPENDED": "JOGO_SUSPENSO",
+                        "INTERRUPTED": "JOGO_INTERROMPIDO"}[status]
     if status in ("LIVE", "INTERVAL"):
         return False, "JOGO_EM_CURSO"
     if status != "SCHEDULED":
@@ -317,11 +318,27 @@ def analysis_eligibility(fixture_status: str, kickoff_at: datetime, now: datetim
     return True, None
 
 
+def evaluation_state(prediction_status, is_correct, fixture_status) -> str:
+    """Estado de avaliação de um prognóstico: PENDING | HIT | MISS | VOID | NOT_EVALUATED.
+
+    NOT_EVALUATED = o jogo já terminou mas o prognóstico ainda não tem veredicto (a liquidação não correu
+    ou o mercado não é reconhecido). Nunca se assume acerto nem erro.
+    """
+    p = str(getattr(prediction_status, "value", prediction_status)).upper()
+    f = str(getattr(fixture_status, "value", fixture_status)).upper()
+    if p == "SETTLED":
+        return "HIT" if is_correct is True else "MISS" if is_correct is False else "NOT_EVALUATED"
+    if p == "VOID":
+        return "VOID"
+    return "NOT_EVALUATED" if f == "FINISHED" else "PENDING"
+
+
 REFUSAL_MESSAGES = {
     "JOGO_TERMINADO": "Este jogo já terminou: não é apresentado como previsão futura.",
     "JOGO_ADIADO": "Jogo adiado: não há previsão enquanto não existir nova data.",
     "JOGO_CANCELADO": "Jogo cancelado: não há previsão.",
     "JOGO_SUSPENSO": "Jogo suspenso: não há previsão.",
+    "JOGO_INTERROMPIDO": "Jogo interrompido: não há previsão até haver decisão oficial.",
     "JOGO_EM_CURSO": "Jogo em curso: o MarBet só analisa jogos antes do início.",
     "JOGO_JA_INICIADO": "O jogo já devia ter começado: o MarBet só analisa jogos antes do início.",
     "ESTADO_DESCONHECIDO": "Estado do jogo por confirmar: não há previsão.",
