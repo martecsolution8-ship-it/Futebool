@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 */6 * * *"
   workflow_dispatch:
+    inputs:
+      force_odds:
+        description: "Forçar consulta à The Odds API (ignora o intervalo mínimo entre recolhas)"
+        type: boolean
+        default: false
 
 concurrency:
   group: marbet-intelligence
@@ -22,13 +27,53 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
+      # Só confirma se os segredos existem. Nunca imprime valores nem tamanhos.
+      - name: Verificar segredos configurados
+        id: secrets_check
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error title=DATABASE_URL em falta::O segredo DATABASE_URL não está configurado. Sem ele a aplicação usaria SQLite local e nada seria gravado na base de dados real."
+            exit 1
+          fi
+          echo "DATABASE_URL: configurado"
+          if [ -z "$THE_ODDS_API_KEY" ]; then
+            echo "odds_key=missing" >> "$GITHUB_OUTPUT"
+            echo "::error title=THE_ODDS_API_KEY em falta::O segredo THE_ODDS_API_KEY não está configurado (Settings > Secrets and variables > Actions). A recolha de odds será ignorada e o job terminará em falha."
+          else
+            echo "odds_key=present" >> "$GITHUB_OUTPUT"
+            echo "THE_ODDS_API_KEY: configurado"
+          fi
+
       - name: Instalar dependências
         run: pip install -r requirements.txt
 
+      - name: Recolher odds (The Odds API)
+        if: steps.secrets_check.outputs.odds_key == 'present'
+        working-directory: backend
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+          ODDS_SYNC_FORCE: ${{ github.event.inputs.force_odds == 'true' }}
+          APP_ENV: production
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/backend
+        run: python -m app.run_odds_sync
+
+      # A inteligência continua a correr mesmo que a recolha de odds falhe (comportamento anterior preservado);
+      # o job fica vermelho na mesma. Este passo não chama a The Odds API, por isso não recebe a chave.
       - name: Treinar, gerar e liquidar previsões
+        if: ${{ !cancelled() && steps.secrets_check.outcome == 'success' }}
         working-directory: backend
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           APP_ENV: production
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/backend
         run: python -m app.run_intelligence
+
+      - name: Falhar se a chave da The Odds API estiver em falta
+        if: ${{ !cancelled() && steps.secrets_check.outputs.odds_key == 'missing' }}
+        run: |
+          echo "::error::THE_ODDS_API_KEY em falta: nenhuma odd foi recolhida nesta execução."
+          exit 1
