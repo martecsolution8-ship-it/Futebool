@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import numpy as np
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 for _candidate in (Path(__file__).resolve().parents[2], Path(__file__).resolve().parents[3]):
@@ -17,6 +17,7 @@ for _candidate in (Path(__file__).resolve().parents[2], Path(__file__).resolve()
         sys.path.insert(0, str(_candidate))
 
 from app.core.config import get_settings
+from app.db.fingerprint import database_fingerprint
 from app.intelligence import immutability  # noqa: F401  (regista a proteção dos palpites publicados)
 from app.models.intelligence import (
     BacktestRun,
@@ -451,6 +452,16 @@ class IntelligenceEngine:
     # ------------------------------------------------------------------ geração
 
     @serialized_engine_operation
+    def _count_active_published(self, now: datetime) -> int:
+        """Palpites publicados, pendentes, de jogos futuros ainda agendados: é o que a página pode mostrar."""
+        published = Prediction.rationale["published_pick"].as_boolean().is_(True)
+        return int(self.db.scalar(
+            select(func.count()).select_from(Prediction).join(Fixture, Fixture.id == Prediction.fixture_id).where(
+                Prediction.status == PredictionStatus.PENDING, published,
+                Fixture.status == FixtureStatus.SCHEDULED, Fixture.kickoff_at > now,
+            )
+        ) or 0)
+
     def generate_predictions(self) -> EngineRun:
         run = EngineRun(operation="generate_predictions", status=EngineRunStatus.RUNNING)
         model = self._model_version()
@@ -471,6 +482,9 @@ class IntelligenceEngine:
                 f"Insufficient historical matches: {finished_count} available; "
                 f"{self.settings.intelligence_min_history_matches} required"
             )
+            run.metadata_json = {"executed_at": now.isoformat(), "finished_matches": finished_count,
+                                 "published_new": 0, "analyzed": 0,
+                                 "db": database_fingerprint(self.settings.database_url)}
             run.completed_at = datetime.now(timezone.utc)
             self.db.commit()
             return run
@@ -492,15 +506,18 @@ class IntelligenceEngine:
             elo.update(r["home_team_id"], r["away_team_id"], r["home_score"], r["away_score"])
 
         window_end = future_window_end(now, self.settings.intelligence_future_window_days)
-        scheduled = self._dedupe(list(self.db.scalars(
+        raw_scheduled = list(self.db.scalars(
             select(Fixture).where(
                 Fixture.status == FixtureStatus.SCHEDULED,
                 Fixture.kickoff_at > now,
                 Fixture.kickoff_at <= window_end,
             ).order_by(Fixture.kickoff_at.asc())
-        ).all()))
+        ).all())
+        scheduled = self._dedupe(raw_scheduled)
+        duplicates_removed = len(raw_scheduled) - len(scheduled)
         scheduled.sort(key=lambda fixture: fixture_priority(fixture.kickoff_at, self.settings.timezone))
         current_odds: dict[uuid.UUID, list[OddsSnapshot]] = {}
+        stale_odds_fixtures: set = set()   # têm odds, mas todas fora do prazo (distingue "desactualizadas" de "inexistentes")
         if scheduled:
             odds_cutoff = now - timedelta(minutes=self.settings.the_odds_api_max_odds_age_minutes)
             for snapshot in self.db.scalars(select(OddsSnapshot).where(
@@ -508,12 +525,24 @@ class IntelligenceEngine:
                 OddsSnapshot.captured_at >= odds_cutoff,
             )).all():
                 current_odds.setdefault(snapshot.fixture_id, []).append(snapshot)
+            for fixture_id in self.db.scalars(select(OddsSnapshot.fixture_id).where(
+                OddsSnapshot.fixture_id.in_([fixture.id for fixture in scheduled]),
+                OddsSnapshot.captured_at < odds_cutoff,
+            ).distinct()).all():
+                if fixture_id not in current_odds:
+                    stale_odds_fixtures.add(fixture_id)
 
         created = updated = 0
         published_new = published_kept = no_pick = 0
         block_counts: dict[str, int] = {}
         refused: list[dict] = []
         candidates: list[RankedPrediction] = []
+        funnel = {"fixtures_with_fresh_odds": 0, "fixtures_with_stale_odds": 0, "fixtures_without_odds": 0,
+                  "predictions_calculated": 0, "predictions_eligible": 0, "already_published_rows": 0,
+                  "eligible_on_locked_fixtures": 0, "eligible_not_chosen_other_market": 0}
+        reject_counts: dict[str, int] = {}          # por previsão: primeiro critério que falhou
+        odds_unavailable_breakdown: dict[str, int] = {}
+        locked_fixture_ids: list[str] = []
         try:
             # Previsões pendentes de modelos antigos deixam de valer — EXCETO as já publicadas,
             # que nunca são anuladas por mudança de versão: são liquidadas com o resultado real.
@@ -566,6 +595,13 @@ class IntelligenceEngine:
                 if not base:
                     refused.append({"fixture_id": str(fixture.id), "reason": "DADOS_INSUFICIENTES"})
                     continue
+
+                if fixture.id in current_odds:
+                    funnel["fixtures_with_fresh_odds"] += 1
+                elif fixture.id in stale_odds_fixtures:
+                    funnel["fixtures_with_stale_odds"] += 1
+                else:
+                    funnel["fixtures_without_odds"] += 1
 
                 snapshot = self.build_feature_snapshot(fixture, historical_index, commit=False, existing_snapshots=existing_snapshots)
                 snapshot_count += 1
@@ -664,6 +700,7 @@ class IntelligenceEngine:
                         if old.get("published_pick"):
                             # Prognóstico já publicado: não é alterado retroativamente.
                             fixture_rows[(est.market, est.selection)] = prediction
+                            funnel["already_published_rows"] += 1
                             continue
                         rationale["first_probability"] = old.get("first_probability", round(prediction.probability, 4))
                         rationale["first_published_at"] = old.get("first_published_at", prediction.generated_at.isoformat() if prediction.generated_at else now.isoformat())
@@ -689,6 +726,7 @@ class IntelligenceEngine:
                         self.db.add(prediction)
                         created += 1
                     fixture_rows[(est.market, est.selection)] = prediction
+                    funnel["predictions_calculated"] += 1
                     candidate = PickCandidate(est.market, est.selection, probability, float(base_rate), conf.score, quality)
                     pick_candidates.append((candidate, est, {"validated": validated, "conf": conf, "explanation": explanation,
                                                               "base_rate": base_rate, "edge": edge, "raw": est.raw_probability,
@@ -712,6 +750,15 @@ class IntelligenceEngine:
                         reason = "EV_ABAIXO_MINIMO"
                     reasons[(candidate.market, candidate.selection)] = reason
                     if reason is None:
+                        funnel["predictions_eligible"] += 1
+                    else:
+                        reject_counts[reason] = reject_counts.get(reason, 0) + 1
+                        if reason == "ODDS_INDISPONIVEIS":
+                            kind = ("MERCADO_SEM_ODDS_ACTUAIS" if fixture.id in current_odds
+                                    else "ODDS_DESACTUALIZADAS" if fixture.id in stale_odds_fixtures
+                                    else "SEM_ODDS_CORRESPONDIDAS")
+                            odds_unavailable_breakdown[kind] = odds_unavailable_breakdown.get(kind, 0) + 1
+                    if reason is None:
                         eligible.append(candidate)
                         candidates.append(RankedPrediction(
                             str(fixture.id), candidate.market, candidate.selection, candidate.probability,
@@ -720,6 +767,8 @@ class IntelligenceEngine:
 
                 if locked:
                     published_kept += 1
+                    locked_fixture_ids.append(str(fixture.id))
+                    funnel["eligible_on_locked_fixtures"] += len(eligible)
                     continue
 
                 # Um único prognóstico publicado por jogo (nunca mais de um, nunca contraditório).
@@ -748,12 +797,15 @@ class IntelligenceEngine:
                         published_new += 1
                     else:
                         reason = reasons[(candidate.market, candidate.selection)] or "OUTRO_MERCADO_MELHOR"
+                        if reason == "OUTRO_MERCADO_MELHOR":
+                            funnel["eligible_not_chosen_other_market"] += 1
                         row.rationale = {**(row.rationale or {}), "pick_block": reason}
                         block_counts[reason] = block_counts.get(reason, 0) + 1
                 if chosen is None:
                     no_pick += 1
 
             self.db.commit()
+            active_published = self._count_active_published(now)
             top8 = select_top8(candidates, self.settings.intelligence_top8_min_probability, self.settings.intelligence_top8_min_data_quality)
             run.status = EngineRunStatus.SUCCESS
             run.records_processed = len(scheduled)
@@ -780,6 +832,22 @@ class IntelligenceEngine:
                 "finished_matches": finished_count,
                 "eligible_fixtures": len(scheduled),
                 "feature_snapshots_processed": snapshot_count,
+                "executed_at": now.isoformat(),
+                "duplicates_removed": duplicates_removed,
+                **funnel,
+                "predictions_created": created,
+                "predictions_updated": updated,
+                "reject_counts": reject_counts,
+                "odds_unavailable_breakdown": odds_unavailable_breakdown,
+                "published_kept_fixture_ids": locked_fixture_ids[:50],
+                "published_active_after_run": active_published,
+                "odds_max_age_minutes": int(self.settings.the_odds_api_max_odds_age_minutes),
+                "thresholds": {
+                    "min_probability": self.settings.intelligence_pick_min_probability,
+                    "min_edge": self.settings.intelligence_pick_min_edge,
+                    "min_ev": self.settings.intelligence_min_ev,
+                },
+                "db": database_fingerprint(self.settings.database_url),
                 "note": None if market_validation else "Sem backtest: nenhum mercado validado, por isso não são publicados palpites.",
             }
             run.completed_at = datetime.now(timezone.utc)
