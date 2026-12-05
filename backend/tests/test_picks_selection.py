@@ -5,12 +5,14 @@ para verificar cálculos; nunca chegam ao produto.
 """
 import math
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import numpy as np
 
 from app.intelligence.strength_pipeline import MIN_MATCHES_PER_TEAM, run_backtest
 from intelligence.models.team_strength import fit_strength_model, market_probabilities, score_matrix
 from intelligence.picks import PickCandidate, choose_pick, dedupe_matches, summarize_settled
+from intelligence.value import assess_best_market_offer, assess_market_value, calculate_clv, summarize_betting_value
 
 T0 = datetime(2026, 11, 22, 15, 0, tzinfo=timezone.utc)
 
@@ -34,6 +36,53 @@ def test_same_match_from_two_providers_is_kept_once_and_prefers_the_one_with_res
 def test_rematches_and_reversed_fixtures_are_not_merged():
     kept = _dedupe([_m("A", "B", 0), _m("A", "B", 60 * 24 * 14), _m("B", "A", 0)])
     assert len(kept) == 3
+
+
+def test_market_edge_uses_fair_probability_and_ev_uses_offered_price():
+    assessment = assess_market_value(
+        0.60, 2.0, {"HOME": 1.8, "DRAW": 3.6, "AWAY": 4.8}, "HOME",
+        {"HOME", "DRAW", "AWAY"},
+    )
+
+    expected_fair_probability = (1 / 1.8) / (1 / 1.8 + 1 / 3.6 + 1 / 4.8)
+    assert assessment["assessed"] is True
+    assert math.isclose(assessment["edge"], 0.60 - expected_fair_probability)
+    assert math.isclose(assessment["expected_value"], 0.20)
+    assert assessment["has_value"] is True
+
+
+def test_market_value_requires_a_complete_market_and_clv_validates_prices():
+    assessment = assess_market_value(0.60, 2.0, {"HOME": 1.8}, "HOME", {"HOME", "DRAW", "AWAY"})
+
+    assert assessment["assessed"] is False
+    assert math.isclose(calculate_clv(2.2, 2.0), 0.1)
+    assert calculate_clv(None, 2.0) is None
+
+
+def test_best_market_offer_uses_fresh_complete_bookmaker_market_only():
+    captured = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+    snapshots = [
+        SimpleNamespace(market="h2h", line_key="", bookmaker_key="book-a", selection=selection,
+                        price=price, captured_at=captured, provider_event_id="event-1", line=None)
+        for selection, price in (("HOME", 2.0), ("DRAW", 3.5), ("AWAY", 4.0))
+    ]
+    offer = assess_best_market_offer(0.60, "1X2", "HOME", snapshots, captured, 1800)
+    stale = assess_best_market_offer(
+        0.60, "1X2", "HOME", snapshots, captured + timedelta(hours=1), 1800
+    )
+
+    assert offer["assessed"] is True
+    assert offer["bookmaker_key"] == "book-a"
+    assert stale["assessed"] is False
+
+
+def test_betting_value_reports_roi_and_clv_only_when_measurable():
+    metrics = summarize_betting_value([(2.5, 2.0, True), (2.5, None, False), (None, 2.0, True)])
+
+    assert math.isclose(metrics["roi_pct"], 25.0)
+    assert metrics["roi_samples"] == 2
+    assert math.isclose(metrics["average_clv_pct"], (2.5 / 2.0 - 1.0) * 100)
+    assert metrics["clv_samples"] == 1
 
 
 # ------------------------------------------------------------------ escolha do prognóstico

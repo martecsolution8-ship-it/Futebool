@@ -12,17 +12,14 @@ def _picks(db):
             if (p.rationale or {}).get("published_pick")]
 
 
-def test_at_most_one_published_pick_per_fixture_with_real_edge(db):
+def test_picks_without_current_matched_odds_are_not_published(db):
     _league(db)
     engine = IntelligenceEngine(db)
     engine.train_and_backtest()
-    engine.generate_predictions()
+    run = engine.generate_predictions()
     picks = _picks(db)
-    assert len({p.fixture_id for p in picks}) == len(picks)
-    for p in picks:
-        assert p.probability >= engine.settings.intelligence_pick_min_probability
-        assert p.rationale["edge"] >= engine.settings.intelligence_pick_min_edge - 1e-9
-        assert "first_probability" in p.rationale and "form" in p.rationale
+    assert picks == []
+    assert run.metadata_json["published_new"] == 0
 
 
 def test_published_pick_is_not_changed_retroactively(db):
